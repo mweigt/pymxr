@@ -102,12 +102,77 @@ correct.
 - Run 2 confirmed every finding from run 1, including the earlier-date conditioning start
   (same `3,20000,50` fields).
 
-## Still open (probe v1.1)
+## Run 3 (probe v1.1.0, about 10 min after run 2)
 
-- Watchdog trip with HV on, and recovery with `EP:1` alone.
-- X-ray start-up timing.
-- Whether UPDT is required.
-- Behaviour across the voltage sweep.
-- EH:0 while HV is on.
-- Explicit STCP:1 + ETC:1 run.
-- How long 11 lingers.
+### Error 11
+
+- Error 11 is a **latch**. It is set by `EH:1` and cleared only when a heater
+  stabilisation **completes**. Switching the heater off does not clear it.
+  - That explains run 2: the conditioning run was aborted during stabilisation, so 11
+    stayed.
+  - In this run, the lingering 11 cleared about 20 s after the next `EH:1`, while
+    error 31 was still set.
+  - After a normal stabilisation it is gone, and `EH:0` does not bring it back.
+- Heater stabilisation takes **13–18 s** from `EH:1`. Meanwhile `EP:1` replies
+  `[ERR:11]` and does nothing. It has to be retried.
+
+### HV on
+
+- **Ramp-up after EP:1:**
+  - 30 kV / 3 W: setpoint reached in about 2–3 s.
+  - The ramp runs at about 25 kV/s up to 80 kV, then about 2.5 kV/s. This matches the
+    GRPT values `V Ramp Rate2:40`, `V Ramp Rate1:4` and `V Ramp V Sw Val:80000`.
+  - Going from 80 kV to 100 kV / 15 W took 10.7 s.
+- **Accuracy:** the voltage reads 0.05–0.3 % low (e.g. 29.92 kV for 30 kV). Power is
+  within 0.5 %.
+- **UPDT is required.** Without it, `SAV`/`SPWR` change nothing for at least 8 s.
+- **The current limit (error 4) is checked on each setter against the other stored
+  setpoint.**
+  - With 15 W stored, `SAV:20000` and `SAV:30000` are rejected with error 4.
+  - `SPWR:100` is accepted at a stored 100 kV.
+  - The probe's ramp-down sent `SAV:30000` (rejected) and then `SPWR:30` + `UPDT`. The
+    tube sat at 100 kV / 3 W, so the "not reached" notes in this run's ramp-down and
+    EP re-enable steps are a probe bug, not a unit problem.
+  - pymxr's `set()` sends `SPWR` first in that case.
+- **`ETC:1` while HV is on returns error 1** (the manual says 2).
+- **`EP:0` with the heater on:** the tube current drops at once. The anode voltage
+  decays 98.6 → 58.9 → 34.9 → 21.9 → 14.6 → 10.1 → 7.2 kV at 0.94 s intervals (time
+  constant about 1.8 s). The heater stays on.
+- **`EH:0` while HV is on:** the output and heater both go off immediately, with the same
+  decay.
+- **EP re-enable with the heater still on:** no wait for error 11. There is a current
+  overshoot during the ramp (88 µA at 29 kV).
+
+### Watchdog
+
+- **Watchdog trip with HV on:**
+  - The output turns off and the **heater stays on**. GSTAT reads
+    `0,0,1,0,0,...[ERR:33]`.
+  - **`EP:1` alone recovers.** Its reply is still `[ERR:33]`, but HV comes back
+    immediately and 33 is cleared.
+- **Watchdog trip while idle:** confirmed with a 1 s setting. 33 is set on the next reply,
+  and CLERR clears it.
+- The `SWD:600` written in run 1 persisted across power cycles.
+
+### Conditioning
+
+- **Explicit conditioning, `STCP:1` + `ETC:1`, heater off beforehand:**
+  - GSTAT read `0,0,0,0,1,1,20000,50,0:0` at first, then `0,0,1,1,1,1,...`.
+    **Field 6 is the profile** (1 here, 3 in runs 1–2).
+  - After 7 s it ended in **G3 fault 27**, and everything switched off.
+  - The GRPT entry shows setpoint TC 2500 (250 µA), measured TC 884, and G3 setpoint
+    144 V. The cathode had only just been heated (11 was still active), so emission was
+    too low.
+  - The G3 fault count is now 13.
+  - CLERR cleared 27, and **the date stayed loaded** (no 31).
+  - Hypothesis: start conditioning only with a stabilised heater. Probe v1.2 tests this,
+    and pymxr already does it.
+- The setter-only overcurrent checks and identify/quirks/errors/sdate all matched runs
+  1–2.
+
+## Still open (probe v1.2)
+
+- Does conditioning complete when started with a warm heater? This needs the full
+  profile 1 (~16 min).
+- Exact current limit of the setters (around 375 µA).
+- Is the heater still on after a completed conditioning run?

@@ -37,10 +37,11 @@ It writes `mxr_probe_<timestamp>.jsonl` (please upload this file) and a readable
 | `identify`     | FW/PN/SN/TN/DC/OT/GXOC/GWD/GDATE, all monitors, latency; sets `SWD:600`       |
 | `quirks`       | GDATE variants, upper/lower case, CR/LF, split frames, two commands per write |
 | `errors`       | unknown commands, SAV/SPWR/SWD/STCP/GTMP edges (HV off), EP without heater, EP before SDATE |
-| `sdate`        | SDATE with and without leading zeros, same date again, earlier dates (error 2); waits for auto-conditioning |
+| `limits`       | exact current limit of SAV/SPWR around 375 µA (HV off, setters only)          |
+| `sdate`        | SDATE with and without leading zeros, same date again (never an earlier date); waits for auto-conditioning |
 | `watchdog`     | SWD/GWD read and write; trips error 33 with HV off and with HV on; CLERR vs EP:1 recovery |
 | `xray`         | 30 kV/3 W cold start, whether UPDT is needed, 20/50/80/100 kV steps, EP off/on, EH:0 while on |
-| `conditioning` | STCP:1 + ETC:1, run to completion while sampling the extended GSTAT       |
+| `conditioning` | heater warm-up, then STCP:1 + ETC:1, run to completion (~16 min) while sampling the extended GSTAT |
 | `report`       | CLERR + GRPT (multi-line)                                                     |
 
 Options:

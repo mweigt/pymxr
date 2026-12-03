@@ -56,7 +56,13 @@ class Status:
 
     @property
     def heater_stabilizing(self) -> bool:
-        return ErrorCode.HEATER_STABILIZING in self.codes
+        """Heater on and error 11 active.
+
+        Error 11 stays latched until a stabilisation completes, even with the
+        heater off (seen for > 14 min after an aborted conditioning run), so
+        it is only meaningful while the heater is enabled.
+        """
+        return self.heater_enabled and ErrorCode.HEATER_STABILIZING in self.codes
 
     @property
     def preheating(self) -> bool:

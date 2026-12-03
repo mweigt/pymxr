@@ -124,6 +124,17 @@ def test_set_sends_updt_only_when_on(box: Microbox, sim: SimulatedMicrobox) -> N
     assert sim.applied_kv == 40
 
 
+def test_set_orders_setters_for_current_limit(box: Microbox, sim: SimulatedMicrobox) -> None:
+    box.xray_on(100, 15, poll=0.02)
+    box.set(30, 3)  # SAV:30000 first would be 500 µA with 15 W stored -> error 4
+    cmds = [c for c in sent(sim) if c != "GSTAT"]
+    assert cmds[-4:] == ["SAV:30000", "SPWR:30", "SAV:30000", "UPDT"]
+    assert sim.applied_kv == 30 and sim.applied_w == 3
+    box.set(100, 15)  # going up: SAV first works
+    cmds = [c for c in sent(sim) if c != "GSTAT"]
+    assert cmds[-3:] == ["SAV:100000", "SPWR:150", "UPDT"]
+
+
 def test_watchdog_range(box: Microbox) -> None:
     for bad in (0.5, 60.1, -1):
         with pytest.raises(SetpointError):
@@ -153,14 +164,37 @@ def test_xray_on_waits_for_preheat() -> None:
         assert "preheat" in phases
 
 
-def test_xray_on_waits_for_conditioning() -> None:
+def test_connect_does_not_start_conditioning() -> None:
     sim = SimulatedMicrobox(fast_config(stored_date=TODAY - days(10)))
-    with open_box(sim) as mb:  # loading the date starts profile 1
-        assert mb.status().conditioning_running
+    with open_box(sim) as mb:
+        st = mb.status()
+        assert st.date_required and not st.conditioning_running and not st.heater_enabled
+        assert not any(c.startswith("SDATE") for c in sent(sim))
+
+
+def test_xray_on_warms_up_before_conditioning() -> None:
+    # real unit: conditioning started with a cold heater ended in a G3 fault
+    sim = SimulatedMicrobox(fast_config(stored_date=TODAY - days(10), cold_conditioning_fault=True))
+    with open_box(sim) as mb:
         phases: list[str] = []
         mb.xray_on(30, 3, poll=0.05, progress=lambda ph, _st: phases.append(ph))
-        assert "conditioning" in phases
+        assert phases.index("heater") < phases.index("date") < phases.index("conditioning")
         assert mb.conditioning_date() == TODAY
+        assert sent(sim).index("EH:1") < next(
+            i for i, c in enumerate(sent(sim)) if c.startswith("SDATE")
+        )
+
+
+def test_cold_conditioning_faults_in_sim() -> None:
+    sim = SimulatedMicrobox(fast_config(cold_conditioning_fault=True))
+    with open_box(sim) as mb:
+        mb.select_conditioning_profile(1)
+        mb.enable_conditioning(True)
+        with pytest.raises(HardwareFaultError) as e:
+            mb.wait_conditioning(poll=0.05)
+        assert e.value.codes == {27}
+        mb.clear_errors()
+        assert not mb.status().date_required  # date survives the fault
 
 
 def test_xray_on_clears_watchdog_flag(box: Microbox, sim: SimulatedMicrobox) -> None:
@@ -200,6 +234,22 @@ def test_run_conditioning(box: Microbox) -> None:
     st = box.run_conditioning(1, poll=0.05, progress=lambda _ph, s: seen.append(s))
     assert not st.conditioning_running
     assert any(s.conditioning and s.conditioning.profile == 1 for s in seen)
+
+
+def test_run_conditioning_warms_up_first() -> None:
+    sim = SimulatedMicrobox(fast_config(cold_conditioning_fault=True))
+    with open_box(sim) as mb:
+        phases: list[str] = []
+        st = mb.run_conditioning(1, poll=0.05, progress=lambda ph, _s: phases.append(ph))
+        assert not st.faults
+        assert phases[0] == "heater" and "conditioning" in phases
+        assert sent(sim).index("EH:1") < sent(sim).index("ETC:1")
+
+
+def test_run_conditioning_with_hv_on(box: Microbox, sim: SimulatedMicrobox) -> None:
+    box.xray_on(30, 3, poll=0.02)
+    box.run_conditioning(1, poll=0.05)
+    assert "EP:0" in sent(sim)
 
 
 # --- shutdown --------------------------------------------------------------------- #
@@ -257,7 +307,10 @@ def test_without_keepalive_watchdog_trips() -> None:
         mb.xray_on(30, 3, poll=0.02)
         time.sleep(1.2)
         st = mb.status()
-        assert st.watchdog_tripped and not st.output_enabled
+        # real unit: HV off, heater stays on
+        assert st.watchdog_tripped and not st.output_enabled and st.heater_enabled
+        mb.xray_on(30, 3, poll=0.02)  # EP:1 alone recovers
+        assert mb.status().output_enabled
 
 
 def test_open_with_sim_serial_directly() -> None:

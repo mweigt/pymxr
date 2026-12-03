@@ -13,11 +13,11 @@ Python driver for the **MXR Microbox** integrated X-ray source (PS593), controll
 - Parsers built from the replies of a real unit (firmware 7.6.1), not only from the
   manual. See [`docs/probe-findings.md`](docs/probe-findings.md).
 - A blocking `xray_on(kv, watts)` that waits through each stage before returning:
-  1. loading the date,
-  2. tube conditioning,
-  3. heater stabilisation,
+  1. heater warm-up (about 15 s),
+  2. loading the date,
+  3. tube conditioning, if needed,
   4. preheat,
-  5. ramp-up to the setpoint.
+  5. ramp-up to the setpoint (about 3 s, up to about 11 s above 80 kV).
 - A keep-alive thread that reads every monitor periodically. It also keeps the device's
   communication watchdog fed.
 - X-rays are switched off on close, at the end of a `with` block, on exceptions, on
@@ -48,7 +48,7 @@ from pymxr import Microbox
 
 logging.basicConfig(level=logging.INFO)
 
-with Microbox("COM3") as mb:  # sets watchdog to 60 s, loads the date
+with Microbox("COM3") as mb:  # sets watchdog to 60 s, loads the date if safe
     print(mb.firmware_version(), mb.status())
     mb.xray_on(kv=40, watts=5)  # blocks until 40 kV / 5 W are reached
     mb.set(60, 10)  # applied immediately (UPDT is sent for you)
@@ -109,6 +109,11 @@ with Microbox(SimSerial(SimConfig(heater_stabilize_s=1))) as mb:
   - `load_date()` therefore refuses dates earlier than the stored one. Keep the computer
     clock correct.
   - Switching the heater off (`EH:0`) during conditioning aborts the run.
+- **Conditioning starts only with a warm heater.** On the tested unit, a run started with
+  a cold heater ended in a G3 fault (27). pymxr warms up the heater before anything can
+  start a run, and the constructor never loads a date that would start one.
+- **HV decays over a few seconds.** After `EP:0` or `EH:0`, the anode voltage takes about
+  6 s to fall below 10 kV.
 - **No bootloader command.** `EBLM` (one-way bootloader mode) cannot be sent, not even
   through `query()`.
 - **One command at a time.** The device processes only one command at a time, and each

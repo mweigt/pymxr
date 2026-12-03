@@ -20,9 +20,21 @@ The model copies what a real unit (firmware 7.6.1) did when probed:
   get no reply.
 - Error 31 after power-on. An earlier `SDATE` starts profile 3 conditioning, and `EH:0`
   aborts conditioning and brings error 31 back.
-- The watchdog trips and latches error 33.
+- The watchdog trips and latches error 33. HV goes off, the heater stays on, and `EP:1`
+  recovers (its reply still shows 33).
+- The current limit is checked per setter against the other stored value (error 4).
+  `ETC:1` while HV is on returns error 1.
+- Error 11 stays latched until a heater stabilisation completes, even with the heater off.
 
-Its timings are configurable, but they are **not** measured values. Use
+The default timings are the ones measured on that unit:
+
+- heater stabilisation: 15 s,
+- ramp: 25 kV/s up to 80 kV, then 2.5 kV/s,
+- discharge after `EP:0`: time constant about 1.8 s.
+
+Conditioning runs at its real duration unless `conditioning_time_scale` is set. Use
 `SimulatedMicrobox.inject_fault(code)` to test how your code handles faults.
+`SimConfig(cold_conditioning_fault=True)` reproduces the G3 fault seen when conditioning
+starts with a cold heater.
 
 ::: pymxr.sim

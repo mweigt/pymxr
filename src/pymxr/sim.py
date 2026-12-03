@@ -13,12 +13,15 @@ The model reproduces the behaviour observed on a real unit (firmware 7.6.1,
 see ``docs/probe-findings.md``), including its quirks: replies to garbage
 arguments, an earlier SDATE date starting a conditioning run, EH:0 aborting
 conditioning, only the last of several back-to-back commands being answered,
-and EH:2 / EP:2 getting no reply. Timings are configurable and not measured
-values unless noted.
+EH:2 / EP:2 getting no reply, the current limit being checked per setter, and
+error 11 staying latched until a heater stabilisation completes. The default
+timings are the ones measured on that unit (heater ~15 s, ramp ~25 kV/s up
+to 80 kV and ~2.5 kV/s above, discharge time constant ~1.8 s after EP:0).
 """
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from collections.abc import Callable
@@ -99,9 +102,15 @@ class SimConfig:
     stored_date: date = field(default_factory=date.today)
     watchdog_tenths: int = 0
     interlocks_closed: bool = True
-    heater_stabilize_s: float = 10.0
+    heater_stabilize_s: float = 15.0
     preheat_s: float = 0.0
-    ramp_kv_per_s: float = 40.0
+    ramp_kv_per_s: float = 25.0
+    ramp_slow_kv_per_s: float = 2.5
+    ramp_switch_kv: float = 80.0
+    discharge_tau_s: float = 1.8
+    #: Latch a G3 fault (27) when conditioning starts with a cold heater
+    #: (seen once on real hardware; off by default).
+    cold_conditioning_fault: bool = False
     conditioning_time_scale: float = 1.0
     max_kv: float = 100.0
     max_power_w: float = 15.0
@@ -129,6 +138,10 @@ class SimulatedMicrobox:
         self.output = False
         self.t_heater = 0.0
         self.t_output = 0.0
+        self.stab_pending = False  # error 11 latch
+        self.av_kv = 0.035  # simulated anode voltage
+        self.t_av = c.clock()
+        self.cold_conditioning = False
         self.profile = 1
         self.cond_profile: int | None = None
         self.cond_start = 0.0
@@ -148,8 +161,41 @@ class SimulatedMicrobox:
         if tripped and 33 not in self.latched:
             self.latched.add(33)
             self.output = False
+        if self.stab_pending and self.heater and not self._stabilizing():
+            self.stab_pending = False
+        if (
+            self.cold_conditioning
+            and self.cond_profile is not None
+            and now - self.cond_start > self.cfg.heater_stabilize_s / 2
+        ):
+            self.inject_fault(27)
         if self.cond_profile is not None and self._cond_step() is None:
             self._finish_conditioning()
+        self._advance_av()
+
+    def _advance_av(self) -> None:
+        """Move the anode voltage towards its target (ramp up, discharge down)."""
+        now = self._now()
+        dt, self.t_av = now - self.t_av, now
+        c = self.cfg
+        step = self._cond_step()
+        if step is not None:
+            self.av_kv = step[1]
+            return
+        target = self.applied_kv if self.output else 0.035
+        if self.av_kv < target:
+            while dt > 0 and self.av_kv < target:
+                fast = self.av_kv < c.ramp_switch_kv
+                rate = c.ramp_kv_per_s if fast else c.ramp_slow_kv_per_s
+                stop = min(target, c.ramp_switch_kv) if fast else target
+                need = (stop - self.av_kv) / rate
+                used = min(dt, need)
+                self.av_kv = stop if used == need else self.av_kv + rate * used
+                dt -= used
+        elif self.output:  # loaded: follows a lower setpoint quickly
+            self.av_kv = max(target, self.av_kv - c.ramp_kv_per_s * dt)
+        else:  # unloaded: bleeds down
+            self.av_kv = target + (self.av_kv - target) * math.exp(-dt / c.discharge_tau_s)
 
     def _stabilizing(self) -> bool:
         return self.heater and self._now() - self.t_heater < self.cfg.heater_stabilize_s
@@ -171,11 +217,15 @@ class SimulatedMicrobox:
         return None
 
     def _start_conditioning(self, profile: int, store: date | None) -> None:
+        cold = not self.heater or self._stabilizing()
+        self.cold_conditioning = cold and self.cfg.cold_conditioning_fault
         self.cond_profile = profile
         self.cond_start = self._now()
         self.cond_store_date = store
-        self.heater = True
-        self.t_heater = self._now()
+        if not self.heater:
+            self.heater = True
+            self.t_heater = self._now()
+            self.stab_pending = True
         self.date_loaded = True
 
     def _finish_conditioning(self) -> None:
@@ -194,7 +244,7 @@ class SimulatedMicrobox:
             c |= {8, 9}
         if not self.date_loaded:
             c.add(31)
-        if self._stabilizing():
+        if self.stab_pending:
             c.add(11)
         if self._preheating():
             c.add(28)
@@ -203,19 +253,17 @@ class SimulatedMicrobox:
         return ",".join(str(x) for x in sorted(c)) or "0"
 
     def anode_v(self) -> int:
-        step = self._cond_step()
-        if step is not None:
-            return int(step[1] * 1000)
-        if not self.output:
-            return 35
-        ramp = (self._now() - self.t_output) * self.cfg.ramp_kv_per_s
-        return int(min(self.applied_kv, ramp) * 1000)
+        self._advance_av()
+        return int(self.av_kv * 1000)
 
     def tube_current_tenth_ua(self) -> int:
         step = self._cond_step()
         if step is not None:
             return int(step[2] / step[1] * 1000 * 10)
         av = self.anode_v() / 1000
+        if self.output and 15 <= av < 0.98 * self.applied_kv:  # ramping: current follows
+            ua = self.applied_w / self.applied_kv * 1000 * av / self.applied_kv
+            return int(min(ua, self.cfg.max_current_ua) * 10)
         if not self.output or av < 15 or self._preheating():
             return 34
         ua = min(self.applied_w / av * 1000, self.cfg.max_current_ua)
@@ -224,10 +272,17 @@ class SimulatedMicrobox:
     # --- external controls (for tests) ---------------------------------- #
 
     def inject_fault(self, code: int) -> None:
-        """Latch a hardware fault: switches HV and heater off."""
+        """Latch a hardware fault: switches HV and heater off.
+
+        A running conditioning is stopped; the date stays loaded (observed
+        with a G3 fault on firmware 7.6.1).
+        """
         self.latched.add(code)
         self.output = False
         self.heater = False
+        self.cond_profile = None
+        self.cond_store_date = None
+        self.cold_conditioning = False
 
     # --- command handling ------------------------------------------------ #
 
@@ -297,6 +352,7 @@ class SimulatedMicrobox:
         if name == "UPDT":
             if not self.output:
                 return err(1)
+            self._advance_av()
             self.applied_kv, self.applied_w = self.sav / 1000, self.spwr / 10
             return ok
         if arg is None:
@@ -305,12 +361,16 @@ class SimulatedMicrobox:
         if name == "SAV":
             if n is None or not 20000 <= n <= int(self.cfg.max_kv * 1000):
                 return err(3)
+            if self._over_current(n, self.spwr):  # checked against the stored power
+                return err(4)
             self.sav = n
             return ok
         if name == "SPWR":
             n = 0 if n is None else n  # garbage is silently accepted as 0
             if not 0 <= n <= int(self.cfg.max_power_w * 10):
                 return err(5)
+            if self._over_current(self.sav, n):
+                return err(4)
             self.spwr = n
             return ok
         if name == "SWD":
@@ -334,6 +394,9 @@ class SimulatedMicrobox:
             handler = {"EH": self._eh, "EP": self._ep, "ETC": self._etc}[name]
             return handler(bool(n))
         return err(1)
+
+    def _over_current(self, sav: int, spwr: int) -> bool:
+        return sav > 0 and spwr * 100 / sav * 1000 > self.cfg.max_current_ua * 1.0001
 
     def _status_body(self) -> str:
         ht_i = av_i = int(not self.cfg.interlocks_closed)
@@ -373,6 +436,7 @@ class SimulatedMicrobox:
         if on and not self.heater:
             self.heater = True
             self.t_heater = self._now()
+            self.stab_pending = True
         if not on:
             self.heater = False
             self.output = False
@@ -387,24 +451,26 @@ class SimulatedMicrobox:
             return f"<[ERR:{self.codes()}]>"
         if not self.heater:
             return f"<[ERR:{self.codes((6,))}]>"
+        reply = f"<[ERR:{self.codes()}]>"  # observed: still shows 33 it is clearing
         if (
             self.date_loaded
-            and not self._stabilizing()
+            and not self.stab_pending
             and self.cfg.interlocks_closed
             and not self._faults()
             and self.cond_profile is None
         ):
             if not self.output:
                 self.t_output = self._now()
+                self._advance_av()
             self.output = True
             self.latched.discard(33)
             self.applied_kv, self.applied_w = self.sav / 1000, self.spwr / 10
-        return f"<[ERR:{self.codes()}]>"
+        return reply
 
     def _etc(self, on: bool) -> str:
         if on:
-            if self.output:
-                return f"<[ERR:{self.codes((2,))}]>"
+            if self.output:  # observed: error 1 (manual: 2)
+                return f"<[ERR:{self.codes((1,))}]>"
             self._start_conditioning(self.profile, None)
         elif self.cond_profile is not None:
             self.cond_profile = None

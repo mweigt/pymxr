@@ -15,6 +15,8 @@ def fast_config(**kw: Any) -> SimConfig:
         "stored_date": TODAY,
         "heater_stabilize_s": 0.15,
         "ramp_kv_per_s": 1000.0,
+        "ramp_slow_kv_per_s": 1000.0,
+        "discharge_tau_s": 0.01,
         "conditioning_time_scale": 0.0005,  # profile 1 (16 min) -> ~0.5 s
     }
     defaults.update(kw)

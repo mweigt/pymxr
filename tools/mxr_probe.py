@@ -64,7 +64,7 @@ except ImportError:  # pragma: no cover
     print("pyserial is required:  python -m pip install pyserial")
     sys.exit(2)
 
-PROBE_VERSION = "1.1.0"
+PROBE_VERSION = "1.2.0"
 
 BAUD = 19200
 FORBIDDEN = ("EBLM",)
@@ -93,6 +93,7 @@ ALL_SECTIONS = [
     "identify",
     "quirks",
     "errors",
+    "limits",
     "sdate",
     "watchdog",
     "xray",
@@ -466,8 +467,14 @@ class Probe:
     # ---- X-ray helpers ---------------------------------------------------- #
 
     def set_point(self, volts: int, power_dw: int, updt: bool) -> None:
-        self.x(f"SAV:{volts}")
-        self.x(f"SPWR:{power_dw}")
+        # the current limit is checked per setter against the other stored
+        # value (v1.1: SAV:30000 rejected with error 4 while 15 W was stored)
+        r = self.x(f"SAV:{volts}")
+        if 4 in r.codeset:
+            self.x(f"SPWR:{power_dw}")
+            self.x(f"SAV:{volts}")
+        else:
+            self.x(f"SPWR:{power_dw}")
         if updt:
             self.x("UPDT")
 
@@ -799,6 +806,39 @@ class Probe:
         self.xray_off()
         self.gstat()
 
+    def s_limits(self) -> None:
+        """Exact current limit of the setters (HV stays off, nothing applied)."""
+        self.step = "prepare"
+        self.xray_off()
+        self.x("SPWR:0")
+        res: dict[str, Any] = {}
+        # (SAV, SPWR) pairs around 375 uA; SAV is set first with SPWR:0 stored
+        for volts, pdws in (
+            (20000, (74, 75, 76, 80)),
+            (40000, (149, 150)),
+            (39900, (150,)),
+        ):
+            self.step = f"at_{volts}"
+            self.x("SPWR:0")
+            r = self.x(f"SAV:{volts}")
+            res[f"SAV:{volts}"] = r.codes
+            for pdw in pdws:
+                r = self.x(f"SPWR:{pdw}")
+                res[f"{volts}V/SPWR:{pdw}"] = r.codes
+        # the other direction: SPWR stored, SAV checked against it
+        self.step = "sav_vs_stored_power"
+        self.x("SPWR:0")
+        self.x("SAV:40000")
+        self.x("SPWR:150")
+        for volts in (40000, 39999, 39900):
+            r = self.x(f"SAV:{volts}")
+            res[f"SPWR:150/SAV:{volts}"] = r.codes
+        self.finding("current_limit_setters", res)
+        self.step = "restore"
+        self.x("SPWR:0")
+        self.x("SAV:20000")
+        self.gstat()
+
     def s_sdate(self) -> None:
         today = dt.date.today()
         d, m, y = today.day, today.month, today.year
@@ -1055,6 +1095,22 @@ class Probe:
         self.clear_latched()
         self.x("GDATE")
         self.x("GXOC")
+        # v1.1: ETC:1 with the heater off ended in a G3 fault (27) after 7 s
+        # (tube delivered 88 of 250 uA). This time warm the heater up first.
+        self.step = "warm_up"
+        t = time.monotonic()
+        r = self.x("EH:1")
+        while time.monotonic() - t < 120:
+            r, _ = self.gstat()
+            if r.codeset & FAULT_CODES:
+                raise HardwareFault(sorted(r.codeset & FAULT_CODES))
+            if 11 not in r.codeset:
+                break
+            time.sleep(1.0)
+        self.finding("warm_up_s", round(time.monotonic() - t, 1))
+        self.finding("warm_up_codes", r.codes)
+        self.sleep_keepalive(10)  # a little extra soak
+        self.sample_all()
         self.step = "select_profile"
         r = self.x("STCP:1")
         self.finding("stcp1_codes", r.codes)
@@ -1094,6 +1150,7 @@ class Probe:
             "identify": self.s_identify,
             "quirks": self.s_quirks,
             "errors": self.s_errors,
+            "limits": self.s_limits,
             "sdate": self.s_sdate,
             "watchdog": self.s_watchdog,
             "xray": self.s_xray,

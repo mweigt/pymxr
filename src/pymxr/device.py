@@ -14,6 +14,7 @@ from typing import Self
 
 from . import protocol as p
 from .errors import (
+    CurrentLimitError,
     DateError,
     HardwareFaultError,
     InterlockOpenError,
@@ -28,6 +29,10 @@ from .monitor import KeepAlive
 from .transport import SerialLike, Transport, open_serial
 
 log = logging.getLogger("pymxr")
+
+#: Loading a date more than this many days after the stored one starts a
+#: conditioning run (manual section 4.5.3).
+CONDITIONING_IDLE_DAYS = 7
 
 #: ``progress(phase, status)`` callback for the blocking helpers. Phases:
 #: ``"date"``, ``"conditioning"``, ``"heater"``, ``"preheat"``, ``"ramping"``,
@@ -56,8 +61,11 @@ class Microbox:
     1. reads the status,
     2. sets the communication watchdog to ``watchdog`` seconds if it differs
        (firmware >= 7.5.4; the value is stored in non-volatile memory),
-    3. loads today's date if the unit asks for it (error 31) - never a date
-       earlier than the stored one, as that starts a conditioning run,
+    3. loads today's date if the unit asks for it (error 31) and doing so
+       does not start a conditioning run: never a date earlier than the
+       stored one, and not when the tube was idle for more than 7 days (that
+       is left to :meth:`xray_on` / :meth:`run_conditioning`, which warm up
+       the heater first),
     4. starts a keep-alive thread that reads every monitor each
        ``keepalive_interval`` seconds (see :attr:`last_snapshot`).
 
@@ -152,7 +160,15 @@ class Microbox:
                     log.info("watchdog %.1f s -> %.1f s", current, watchdog)
                     self.set_watchdog(watchdog)
         if load_date and st.date_required:
-            self.load_date()
+            stored, today = self.conditioning_date(), self._today()
+            if (today - stored).days > CONDITIONING_IDLE_DAYS:
+                log.warning(
+                    "date not loaded: the tube was idle since %s, so SDATE would start "
+                    "conditioning; xray_on() or run_conditioning() will do it",
+                    stored,
+                )
+            else:
+                self.load_date(today)
 
     # ------------------------------------------------------------------ #
     # lifecycle
@@ -380,10 +396,21 @@ class Microbox:
             self.query("UPDT")
 
     def set(self, kv: float, watts: float) -> None:
-        """Set anode voltage (kV) and power (W); applied at once if HV is on."""
+        """Set anode voltage (kV) and power (W); applied at once if HV is on.
+
+        The firmware checks the current limit on every setter against the
+        *other* stored setpoint (e.g. ``SAV:20000`` is rejected with error 4
+        while 15 W is stored), so if SAV is rejected for that reason the
+        power is sent first.
+        """
         self._check(kv, watts)
-        self.query("SAV", round(kv * 1000))
-        self.query("SPWR", round(watts * 10))
+        try:
+            self.query("SAV", round(kv * 1000))
+        except CurrentLimitError:
+            self.query("SPWR", round(watts * 10))
+            self.query("SAV", round(kv * 1000))
+        else:
+            self.query("SPWR", round(watts * 10))
         self._setpoint = (kv, watts)
         self._update_if_enabled()
 
@@ -457,11 +484,19 @@ class Microbox:
     ) -> Status:
         """Switch X-rays on and block until the setpoint is reached.
 
-        Steps: clear a watchdog flag, load the date if needed, wait for (or,
-        if the unit requires it and ``auto_condition`` is set, start) tube
-        conditioning, set kV/W, enable the heater, retry EP:1 while the
-        heater stabilises, then wait through preheat and ramp-up until the
-        measured voltage is within 2 % and the power within 10 %.
+        Steps:
+
+        1. clear a watchdog flag (error 33),
+        2. switch the heater on and wait until it has stabilised (error 11
+           gone, ~15 s) - before anything can start a conditioning run,
+        3. load the date if needed; after a long idle period this starts a
+           conditioning run,
+        4. if the unit requires conditioning (error 32) and
+           ``auto_condition`` is set, start it; wait for a running one,
+        5. set kV/W, send EP:1 (retried while the heater stabilises),
+        6. wait through preheat and ramp-up until the measured voltage is
+           within 2 % and the power within 10 % (~3 s, up to ~11 s above
+           80 kV).
 
         On any error or timeout, X-rays and heater are switched off before
         the exception propagates.
@@ -495,6 +530,8 @@ class Microbox:
             self._ensure_safe(st)
             if st.watchdog_tripped:
                 self.clear_errors()
+            if not st.conditioning_running:
+                st = self._warm_up(remaining, poll, tell)
             if st.date_required:
                 tell("date", st)
                 self.load_date()
@@ -504,9 +541,9 @@ class Microbox:
                 st = self.status()
             if st.conditioning_running:
                 self.wait_conditioning(timeout=remaining(), poll=poll, progress=progress)
+                self.enable_heater(True)
 
             self.set(kv, watts)
-            self.enable_heater(True)
             while True:
                 st = self.status()
                 self._ensure_safe(st)
@@ -538,6 +575,40 @@ class Microbox:
             with contextlib.suppress(MicroboxError):
                 self.xray_off()
             raise
+
+    def _warm_up(
+        self,
+        remaining: Callable[[], float],
+        poll: float,
+        tell: Callable[[str, Status], None],
+    ) -> Status:
+        """EH:1 and wait until the heater has stabilised (no error 11).
+
+        Starting conditioning with a cold cathode was seen to end in a G3
+        fault (27) after a few seconds: the tube cannot deliver the current.
+        """
+        self.enable_heater(True)
+        while True:
+            st = self.status()
+            self._ensure_safe(st)
+            if st.heater_enabled and not st.heater_stabilizing:
+                return st
+            if not st.heater_enabled:
+                self.enable_heater(True)
+            tell("heater", st)
+            time.sleep(min(poll, remaining()))
+
+    def warm_up(self, *, timeout: float = 120.0, poll: float = 1.0) -> Status:
+        """Switch the heater on (HV stays off) and wait until it has stabilised."""
+        deadline = time.monotonic() + timeout
+
+        def remaining() -> float:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise XrayTimeoutError(f"heater not stabilised within {timeout} s")
+            return left
+
+        return self._warm_up(remaining, poll, lambda _ph, _st: None)
 
     @staticmethod
     def _at_setpoint(st: Status, kv: float, watts: float) -> bool:
@@ -590,15 +661,44 @@ class Microbox:
     ) -> Status:
         """Run a full conditioning cycle of ``profile`` and wait for it.
 
-        HV is switched off first (ETC is rejected while HV is on). The heater
-        must stay on during the run - ``EH:0`` aborts it.
+        HV is switched off first (ETC is rejected while HV is on) and the
+        heater is warmed up before the run starts. The heater must stay on
+        during the run - ``EH:0`` aborts it. If loading the date starts a
+        run by itself (tube idle > 7 days), that run is waited for instead.
+        The heater is left on afterwards.
+
+        Raises:
+            HardwareFaultError: A fault occurred, e.g. G3 (27) if the tube
+                could not deliver the current.
+            MicroboxError: The run did not start.
+            XrayTimeoutError: The run did not finish within ``timeout``.
         """
+        deadline = time.monotonic() + timeout
+
+        def remaining() -> float:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise XrayTimeoutError(f"conditioning not finished within {timeout} s")
+            return left
+
+        def tell(phase: str, st: Status) -> None:
+            if progress is not None:
+                progress(phase, st)
+
         st = self.status()
         self._ensure_safe(st)
-        if st.date_required:
-            self.load_date()
         if st.output_enabled:
             self.enable_output(False)
-        self.select_conditioning_profile(profile)
-        self.enable_conditioning(True)
-        return self.wait_conditioning(timeout=timeout, poll=poll, progress=progress)
+        if not st.conditioning_running:
+            st = self._warm_up(remaining, poll, tell)
+            if st.date_required:
+                self.load_date()
+                st = self.status()
+        if not st.conditioning_running:
+            self.select_conditioning_profile(profile)
+            self.enable_conditioning(True)
+            st = self.status()
+            self._ensure_safe(st)
+            if not st.conditioning_running:
+                raise MicroboxError(f"conditioning did not start (codes {sorted(st.codes)})")
+        return self.wait_conditioning(timeout=remaining(), poll=poll, progress=progress)

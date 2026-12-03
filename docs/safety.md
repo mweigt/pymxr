@@ -18,6 +18,15 @@
   `SWD:abc`; the latter disables the watchdog.
 - **Never sends an earlier date.** It refuses to load a date earlier than the one stored
   in the unit. On firmware 7.6.1, an earlier date starts a high-voltage conditioning run.
+- **Opening the device never starts HV.** If loading the date would start conditioning
+  (more than 7 days since the stored date), the constructor leaves it to `xray_on()` or
+  `run_conditioning()`.
+
+## Good to know
+
+- **HV takes a few seconds to decay.** After `EP:0` or `EH:0`, the anode voltage falls
+  from 100 kV to about 10 kV in 5–6 s; the tube current drops to zero at once.
+- **A watchdog timeout only switches HV off.** The heater stays on.
 
 ## What it cannot do
 
