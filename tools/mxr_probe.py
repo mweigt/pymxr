@@ -64,7 +64,7 @@ except ImportError:  # pragma: no cover
     print("pyserial is required:  python -m pip install pyserial")
     sys.exit(2)
 
-PROBE_VERSION = "1.0.0"
+PROBE_VERSION = "1.1.0"
 
 BAUD = 19200
 FORBIDDEN = ("EBLM",)
@@ -428,9 +428,32 @@ class Probe:
             raise SectionSkip("hardware fault seen earlier")
         if not self.interlocks_ok():
             raise SectionSkip("interlocks open")
+        self.ensure_date()
+
+    def ensure_date(self) -> None:
+        """Load today's date if error 31 is active (never an earlier date!)."""
+        r, _ = self.gstat()
+        if 31 not in r.codeset:
+            return
+        today = dt.date.today()
+        stored = _parse_tc_date(self.x("GDATE").rx)
+        if stored is not None and stored > today:
+            raise SectionSkip("stored date is after the PC date - check the PC clock")
+        self.x(f"SDATE:{today.day},{today.month},{today.year}")
+        self.maybe_wait_conditioning()
         r, _ = self.gstat()
         if 31 in r.codeset:
-            raise SectionSkip("no date loaded (error 31) - run the 'sdate' section first")
+            raise SectionSkip("error 31 still active after SDATE")
+
+    def maybe_wait_conditioning(self) -> bool:
+        """If a conditioning run is active, wait for it to finish (never abort it)."""
+        r, st = self.gstat()
+        if 29 in r.codeset or (st and st.get("tc_active") == 1):
+            self.note("tube conditioning is running - waiting for it to finish")
+            res = self.wait_conditioning(timeout=100 * 60)
+            self.finding(f"conditioning_waited_{self.section}_{self.step}", res)
+            return True
+        return False
 
     def clear_latched(self) -> None:
         r, _ = self.gstat()
@@ -721,7 +744,8 @@ class Probe:
         self.step = "restore_safe_setpoint"
         self.set_point(30000, 30, updt=False)
         self.step = "enable_args"
-        for c in ("EH:2", "EH:", "EH", "EP:2", "EP:", "EP", "ETC:2", "ETC:0"):
+        # v1.0 finding: EH:2 / EP:2 get no reply at all - not repeated
+        for c in ("EH", "EP", "ETC:0"):
             self.x(c)
         self.step = "stcp"
         for c in ("STCP:0", "STCP:4", "STCP:", "STCP", "STCP:1"):
@@ -756,10 +780,8 @@ class Probe:
         if 31 not in r.codeset:
             self.note("error 31 not active (unit already has a date) - skipping EP-before-SDATE test")
             return
-        try:
-            self.require_xray()
-        except SectionSkip as e:
-            self.note(f"skipping EP-before-SDATE: {e}")
+        if not self.allow_xray or self.fault_seen or not self.interlocks_ok():
+            self.note("skipping EP-before-SDATE (no-xray, fault or interlocks)")
             return
         self.set_point(20000, 20, updt=False)
         r = self.x("EH:1")
@@ -799,6 +821,7 @@ class Probe:
             r = self.x(f"SDATE:{arg}")
             self.x("GDATE")
             self.gstat()
+            self.maybe_wait_conditioning()
             return r
 
         results: dict[str, Any] = {}
@@ -825,12 +848,9 @@ class Probe:
             self.note("today has no single-digit day/month - leading-zero SDATE test not possible")
         # 3) same date again (idempotent?)
         results["same_again"] = sd("sdate_same_again", f"{d},{m},{y}").codes
-        # 4) earlier dates -> expected error 2
-        yd = today - dt.timedelta(days=1)
-        results["yesterday"] = sd("sdate_yesterday", f"{yd.day},{yd.month},{yd.year}").codes
-        results["last_year"] = sd("sdate_last_year", f"{d},{m},{y - 1}").codes
-        # 5) malformed but harmless (cannot store a future date)
-        results["empty"] = sd("sdate_empty", "").codes
+        # v1.0 finding: an EARLIER date is NOT rejected (error 2) but starts a
+        # tube conditioning run (profile 3?) - so earlier/empty dates are no
+        # longer sent.
         self.step = "sdate_no_colon"
         results["no_colon"] = self.x("SDATE").codes
         # 6) restore today (no-op if already stored)
@@ -1015,8 +1035,18 @@ class Probe:
         self.sample_all()
         self.step = "off"
         self.xray_off()
-        self.sleep_keepalive(3)
         self.sample_all()
+        # how long does error 11 linger after EH:0? (v1.0: >15 s)
+        self.step = "err11_after_off"
+        t = time.monotonic()
+        while time.monotonic() - t < 60:
+            r, _ = self.gstat()
+            if 11 not in r.codeset:
+                self.finding("err11_clears_after_eh0_s", round(time.monotonic() - t, 1))
+                break
+            time.sleep(1.0)
+        else:
+            self.finding("err11_clears_after_eh0_s", ">60")
 
     def s_conditioning(self) -> None:
         self.require_xray()
