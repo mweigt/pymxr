@@ -118,3 +118,15 @@ def test_ramp_and_discharge_timing() -> None:
     h(dev, "EP:0")
     clock[0] += 0.94  # measured: 98.6 -> 58.9 kV in 0.94 s
     assert 55_000 < dev.anode_v() < 62_000
+
+
+def test_conditioning_elapsed_restarts_per_step() -> None:
+    clock = [0.0]
+    dev = SimulatedMicrobox(SimConfig(stored_date=TODAY, clock=lambda: clock[0]))
+    h(dev, "SDATE:3,12,2026")
+    h(dev, "STCP:1")
+    h(dev, "ETC:1")
+    clock[0] = 2 * 60 + 13  # step 1 is 2 min
+    assert h(dev, "GSTAT").startswith("<STATUS:0,0,1,1,1,1,40000,75,0:13,")
+    clock[0] = 16 * 60 + 1
+    assert h(dev, "GSTAT").startswith("<STATUS:0,0,0,0,0,")  # heater off at the end

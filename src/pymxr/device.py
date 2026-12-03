@@ -665,7 +665,7 @@ class Microbox:
         heater is warmed up before the run starts. The heater must stay on
         during the run - ``EH:0`` aborts it. If loading the date starts a
         run by itself (tube idle > 7 days), that run is waited for instead.
-        The heater is left on afterwards.
+        When the run completes, the unit switches HV *and* the heater off.
 
         Raises:
             HardwareFaultError: A fault occurred, e.g. G3 (27) if the tube

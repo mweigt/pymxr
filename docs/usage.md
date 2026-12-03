@@ -78,13 +78,23 @@ To be notified of each new one, pass `on_snapshot=callback`.
   about 75 min.
 - **Waiting for a run in progress:** `mb.wait_conditioning()` blocks until it finishes.
 
+While a run is active, `status().conditioning` holds:
+
+- the profile,
+- the current step's setpoints (`voltage_kv`, `power_w`, and `step` 1–5),
+- the time elapsed **within the step**.
+
+When the run completes, the unit switches HV **and** the heater off. A following
+`xray_on` warms the heater up again (about 15 s).
+
 The heater must stay on during conditioning, because `EH:0` aborts the run.
 
 pymxr switches the heater on and waits for it to stabilise *before* anything starts a
 run. On the tested unit, a run started with a cold heater (`ETC:1` with the heater off)
 ended after 7 s in a G3 fault (27). The tube delivered 88 µA of the 250 µA that step 1
-asks for. `clear_errors()` clears the fault, and the date stays loaded. `mb.warm_up()`
-does the warm-up on its own.
+asks for. The same run started after warm-up completed without a fault.
+`clear_errors()` clears the fault, and the date stays loaded. `mb.warm_up()` does the
+warm-up on its own.
 
 ## Errors
 

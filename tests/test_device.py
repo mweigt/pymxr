@@ -234,6 +234,9 @@ def test_run_conditioning(box: Microbox) -> None:
     st = box.run_conditioning(1, poll=0.05, progress=lambda _ph, s: seen.append(s))
     assert not st.conditioning_running
     assert any(s.conditioning and s.conditioning.profile == 1 for s in seen)
+    steps = {s.conditioning.step for s in seen if s.conditioning}
+    assert steps == {1, 2, 3, 4, 5}
+    assert not st.heater_enabled and not st.output_enabled  # unit switches both off
 
 
 def test_run_conditioning_warms_up_first() -> None:

@@ -110,7 +110,7 @@ with Microbox(SimSerial(SimConfig(heater_stabilize_s=1))) as mb:
     clock correct.
   - Switching the heater off (`EH:0`) during conditioning aborts the run.
 - **Conditioning starts only with a warm heater.** On the tested unit, a run started with
-  a cold heater ended in a G3 fault (27). pymxr warms up the heater before anything can
+  a cold heater ended in a G3 fault (27); after warm-up, the same run completed. pymxr warms up the heater before anything can
   start a run, and the constructor never loads a date that would start one.
 - **HV decays over a few seconds.** After `EP:0` or `EH:0`, the anode voltage takes about
   6 s to fall below 10 kV.

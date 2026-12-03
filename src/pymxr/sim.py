@@ -204,16 +204,21 @@ class SimulatedMicrobox:
         return self.output and self._now() - self.t_output < self.cfg.preheat_s
 
     def _cond_step(self) -> tuple[int, float, float, float] | None:
-        """(step, kV, W, elapsed s) of the running conditioning, None if done."""
+        """(step, kV, W, elapsed s within the step) of the running conditioning.
+
+        None if no run is active or it is done.
+        """
         if self.cond_profile is None:
             return None
         elapsed = self._now() - self.cond_start
         t = 0.0
         for i, (v_pct, p_pct, minutes) in enumerate(PROFILES[self.cond_profile]):
+            start = t
             t += minutes * 60 * self.cfg.conditioning_time_scale
             if elapsed < t:
                 kv = max(20.0, self.cfg.max_kv * v_pct / 100)
-                return i, kv, self.cfg.max_power_w * p_pct / 100, elapsed
+                # observed: the GSTAT elapsed field restarts at every step
+                return i, kv, self.cfg.max_power_w * p_pct / 100, elapsed - start
         return None
 
     def _start_conditioning(self, profile: int, store: date | None) -> None:
@@ -234,6 +239,7 @@ class SimulatedMicrobox:
         self.cond_profile = None
         self.cond_store_date = None
         self.output = False
+        self.heater = False  # observed: HV and heater are both off at the end
 
     def _faults(self) -> set[int]:
         return self.latched & FAULT_CODES

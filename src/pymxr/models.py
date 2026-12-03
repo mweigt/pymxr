@@ -12,14 +12,24 @@ from .errors import FAULT_CODES, ErrorCode
 class ConditioningProgress:
     """Extra GSTAT fields while a tube conditioning run is active.
 
-    The manual calls the first field "TS Step", but on firmware 7.6.1 it holds
-    the profile number (the voltage/power fields match step 0 of the profile).
+    On firmware 7.6.1 (confirmed with a full profile-1 run):
+
+    - ``profile``: the manual calls this field "TS Step", but it holds the
+      profile number and stays constant during the run.
+    - ``voltage_kv`` / ``power_w``: setpoints of the *current* step
+      (20/40/60/80/100 kV at 5/7.5/9/12/15 W).
+    - ``elapsed``: time within the current step; it restarts at every step.
     """
 
     profile: int
     voltage_kv: float
     power_w: float
     elapsed: timedelta
+
+    @property
+    def step(self) -> int:
+        """Current step, 1-5, derived from the step voltage (20 kV per step)."""
+        return min(5, max(1, round(self.voltage_kv / 20)))
 
 
 @dataclass(frozen=True, slots=True)

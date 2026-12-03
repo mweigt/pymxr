@@ -69,6 +69,25 @@ def test_status_conditioning_real() -> None:
     assert st.anode_voltage_kv == pytest.approx(19.931)
 
 
+@pytest.mark.parametrize(
+    ("raw", "step", "kv", "watts"),
+    [
+        ("<STATUS:0,0,1,1,1,1,20000,50,1:51,19943,2504[ERR:29]>\r\n", 1, 20, 5.0),
+        ("<STATUS:0,0,1,1,1,1,40000,75,0:13,39942,1876[ERR:29]>\r\n", 2, 40, 7.5),
+        ("<STATUS:0,0,1,1,1,1,60000,90,2:45,59945,1499[ERR:29]>\r\n", 3, 60, 9.0),
+        ("<STATUS:0,0,1,1,1,1,80000,120,3:49,79953,1499[ERR:29]>\r\n", 4, 80, 12.0),
+        ("<STATUS:0,0,1,1,1,1,100000,150,3:52,99967,1499[ERR:29]>\r\n", 5, 100, 15.0),
+    ],
+)
+def test_status_conditioning_steps_real(raw: str, step: int, kv: float, watts: float) -> None:
+    st = p.parse_status(r(raw))
+    assert st.conditioning is not None
+    assert st.conditioning.profile == 1
+    assert st.conditioning.step == step
+    assert st.conditioning.voltage_kv == kv
+    assert st.conditioning.power_w == watts
+
+
 def test_status_manual_example() -> None:
     st = p.parse_status(r("<STATUS:0,0,1,1,1,2,60000,90,1:45,60000, 150[ERR:29]>"))
     assert st.conditioning is not None

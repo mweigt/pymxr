@@ -170,9 +170,60 @@ correct.
 - The setter-only overcurrent checks and identify/quirks/errors/sdate all matched runs
   1–2.
 
-## Still open (probe v1.2)
+## Run 4 (probe v1.2.0, all sections)
 
-- Does conditioning complete when started with a warm heater? This needs the full
-  profile 1 (~16 min).
-- Exact current limit of the setters (around 375 µA).
-- Is the heater still on after a completed conditioning run?
+Runs 1–3 were confirmed: the watchdog trip and EP recovery, UPDT, ramp timings, `ETC:1`
+error 1 while on, and EP re-enable without waiting for 11. The setter-order fix worked,
+and the ramp-down and re-enable now reach their setpoints (3.8 s).
+
+### Current limit
+
+- The limit is **exactly 375 µA, inclusive**. W/kV × 1000 ≤ 375 is accepted, anything
+  above returns error 4, in either setter order:
+
+  | Stored | Sent | Result |
+  |---|---|---|
+  | SAV:20000 | SPWR:75 (375 µA) | ok |
+  | SAV:20000 | SPWR:76 | error 4 |
+  | SAV:40000 | SPWR:150 (375 µA) | ok |
+  | SAV:39900 | SPWR:150 | error 4 |
+  | SPWR:150 | SAV:39999 | ok, rounded |
+  | SPWR:150 | SAV:39900 | error 4 |
+
+### Conditioning with a warm heater
+
+- **The run completed without a fault.** This supports the cold-cathode explanation of
+  the G3 fault in run 3.
+- **Warm-up:**
+  - `EH:1` cleared error 11 after 15.5 s.
+  - The probe then waited 13 s more and sent `STCP:1` + `ETC:1`.
+  - No error 11 appeared during the run.
+- **Steps:** each ran exactly as long as the manual says. GSTAT fields 7 and 8 hold the
+  **current step's** setpoints, and the readback matches them:
+
+  | Step | Fields 7, 8 | Duration | Readback |
+  |---|---|---|---|
+  | 1 | 20000, 50 | 2 min | 19.94 kV, 250 µA |
+  | 2 | 40000, 75 | 3 min | 39.94 kV, 187.6 µA |
+  | 3 | 60000, 90 | 3 min | 59.95 kV, 150 µA |
+  | 4 | 80000, 120 | 4 min | 79.95 kV, 150 µA |
+  | 5 | 100000, 150 | 4 min | 99.97 kV, 150 µA |
+
+  - The total was 970 s, the manual's 16 min.
+  - Field 6 stayed `1` throughout, so it is the profile.
+  - **The elapsed field restarts at 0:0 on every step.**
+  - At step changes, HV goes straight to the next voltage. One GSTAT caught 66 kV on the
+    way to 80 kV.
+- **At the end:**
+  - GSTAT reads `0,0,0,0,0`: **HV and heater both off**, with `HV:0` and `HC:0`.
+  - The codes clear to `[ERR:0]`.
+  - GDATE is unchanged (already today) and GXOC is 0.
+  - The anode voltage then discharges as after `EP:0`.
+
+## Still open
+
+- Preheat (error 28) was never seen. The temperatures were 28–36 °C, and the preheat
+  threshold is 12 °C.
+- Profiles 2 and 3 were never run to completion. They are assumed to match the manual.
+- The automatic conditioning that starts when a date more than 7 days later is loaded is
+  untested on hardware. Only the earlier-date variant was seen.
