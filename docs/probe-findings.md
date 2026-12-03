@@ -89,6 +89,19 @@ correct.
 - Preheat thresholds: `Temp PH High Val:12`, `Temp PH Low Val:10`, `Temp PH Pwr Val:75`,
   `Temp PH V Val:20000`.
 
+## Run 2 (probe v1.0.0 again, about 14 min later, no power cycle)
+
+- **Error 11 sticks around.** It was still reported on every reply about 14 minutes after
+  the aborted conditioning of run 1, with the heater off the whole time. So error 11
+  alone does not mean "heater stabilising now". pymxr uses the enable bits in GSTAT
+  instead.
+- **The watchdog trips while idle.** With SWD:600 set, error 33 was already present at
+  the start, because more than 60 s had passed without a command. That happened with HV
+  off. Error 33 is therefore normal after any quiet period; `xray_on` clears it.
+- **Run 1's short HV burst reset the idle hours.** GXOC dropped from 38 to 1.
+- Run 2 confirmed every finding from run 1, including the earlier-date conditioning start
+  (same `3,20000,50` fields).
+
 ## Still open (probe v1.1)
 
 - Watchdog trip with HV on, and recovery with `EP:1` alone.
