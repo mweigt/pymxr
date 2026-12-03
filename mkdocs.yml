@@ -1,0 +1,37 @@
+site_name: pymxr
+site_description: Python driver for the MXR Microbox integrated X-ray source
+repo_url: https://github.com/mweigt/pymxr
+theme:
+  name: material
+  features:
+    - content.code.copy
+    - navigation.sections
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle: {icon: material/brightness-7, name: Dark mode}
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle: {icon: material/brightness-4, name: Light mode}
+nav:
+  - Home: index.md
+  - Usage: usage.md
+  - Safety: safety.md
+  - Simulator: simulator.md
+  - API reference: api.md
+  - Firmware findings: probe-findings.md
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [src]
+          options:
+            show_source: false
+            members_order: source
+            docstring_style: google
+markdown_extensions:
+  - admonition
+  - tables
+  - pymdownx.highlight
+  - pymdownx.superfences

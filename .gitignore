@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+dist/
+build/
+site/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+mxr_probe_*.jsonl
+mxr_probe_*.log
