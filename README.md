@@ -48,11 +48,11 @@ from pymxr import Microbox
 
 logging.basicConfig(level=logging.INFO)
 
-with Microbox("COM3") as mb:           # sets watchdog to 60 s, loads the date
+with Microbox("COM3") as mb:  # sets watchdog to 60 s, loads the date
     print(mb.firmware_version(), mb.status())
-    mb.xray_on(kv=40, watts=5)         # blocks until 40 kV / 5 W are reached
-    mb.set(60, 10)                     # applied immediately (UPDT is sent for you)
-    print(mb.last_snapshot)            # latest keep-alive reading of all monitors
+    mb.xray_on(kv=40, watts=5)  # blocks until 40 kV / 5 W are reached
+    mb.set(60, 10)  # applied immediately (UPDT is sent for you)
+    print(mb.last_snapshot)  # latest keep-alive reading of all monitors
 # leaving the block sends EP:0 and EH:0
 ```
 
@@ -61,6 +61,7 @@ Progress reporting and timeouts:
 ```python
 def progress(phase, status):
     print(phase, status.anode_voltage_kv, "kV", status.tube_current_ua, "µA")
+
 
 mb.xray_on(80, 12, timeout=900, progress=progress)
 mb.run_conditioning(profile=1, progress=progress)  # ~16 min

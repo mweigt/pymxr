@@ -5,9 +5,9 @@
 ```python
 from pymxr import Microbox
 
-mb = Microbox("COM3")              # or "/dev/ttyUSB0", or a pyserial URL
+mb = Microbox("COM3")  # or "/dev/ttyUSB0", or a pyserial URL
 ...
-mb.close()                         # or use `with Microbox(...) as mb:`
+mb.close()  # or use `with Microbox(...) as mb:`
 ```
 
 The constructor:
@@ -83,5 +83,6 @@ pymxr logs to the `pymxr` logger:
 
 ```python
 import logging
+
 logging.basicConfig(level=logging.INFO)
 ```
