@@ -379,3 +379,13 @@ def test_without_keepalive_watchdog_trips() -> None:
 def test_open_with_sim_serial_directly() -> None:
     with Microbox(SimSerial(fast_config()), keepalive=False, today=lambda: TODAY) as mb:
         assert isinstance(mb.conditioning_date(), date)
+
+
+def test_jittery_readback_becomes_stable_at_every_setpoint() -> None:
+    # regression: the simulated current used the jittered voltage (3-count spread)
+    sim = SimulatedMicrobox(fast_config(readback_jitter=True))
+    with open_box(sim, stability=Stability(settle_s=0.1)) as mb:
+        mb.xray_on(30, 3, poll=0.01)
+        for kv, w in ((40, 5), (20, 5), (50, 10), (80, 12), (100, 15), (60, 9), (30, 3)):
+            st = mb.set(kv, w, poll=0.01, timeout=5)
+            assert st is not None and st.anode_voltage_kv == pytest.approx(kv, abs=0.01)

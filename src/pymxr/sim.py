@@ -278,13 +278,15 @@ class SimulatedMicrobox:
         step = self._cond_step()
         if step is not None:
             return int(step[2] / step[1] * 1000 * 10)
-        av = self.anode_v() / 1000
+        self._advance_av()
+        av = self.av_kv  # true voltage: the readback jitter is independent
         if self.output and 15 <= av < 0.98 * self.applied_kv:  # ramping: current follows
             ua = self.applied_w / self.applied_kv * 1000 * av / self.applied_kv
             return int(min(ua, self.cfg.max_current_ua) * 10)
         if not self.output or av < 15 or self._preheating():
             return 34
-        ua = min(self.applied_w / av * 1000, self.cfg.max_current_ua)
+        # power-regulated at the setpoint: I = P / V(set)
+        ua = min(self.applied_w / self.applied_kv * 1000, self.cfg.max_current_ua)
         return round(ua * 10) + self._jitter()
 
     # --- external controls (for tests) ---------------------------------- #
