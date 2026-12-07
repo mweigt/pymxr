@@ -17,7 +17,11 @@ Python driver for the **MXR Microbox** integrated X-ray source (PS593), controll
   2. loading the date,
   3. tube conditioning, if needed,
   4. preheat,
-  5. ramp-up to the setpoint (about 3 s, up to about 11 s above 80 kV).
+  5. ramp-up to the setpoint (about 3 s, up to about 11 s above 80 kV),
+  6. a stability check: 3 consistent readings at the setpoint, then 3 s more
+     (configurable with `Stability`).
+- Setpoint changes (`set`, `set_voltage`, `set_power`) also block until the source is
+  stable again, by default.
 - A keep-alive thread that reads every monitor periodically. It also keeps the device's
   communication watchdog fed.
 - X-rays are switched off on close, at the end of a `with` block, on exceptions, on
@@ -51,7 +55,7 @@ logging.basicConfig(level=logging.INFO)
 with Microbox("COM3") as mb:  # sets watchdog to 60 s, loads the date if safe
     print(mb.firmware_version(), mb.status())
     mb.xray_on(kv=40, watts=5)  # blocks until 40 kV / 5 W are reached
-    mb.set(60, 10)  # applied immediately (UPDT is sent for you)
+    mb.set(60, 10)  # applied (UPDT is sent for you); blocks until stable
     print(mb.last_snapshot)  # latest keep-alive reading of all monitors
 # leaving the block sends EP:0 and EH:0
 ```

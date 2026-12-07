@@ -35,6 +35,7 @@ The default timings are the ones measured on that unit:
 Conditioning runs at its real duration unless `conditioning_time_scale` is set. Use
 `SimulatedMicrobox.inject_fault(code)` to test how your code handles faults.
 `SimConfig(cold_conditioning_fault=True)` reproduces the G3 fault seen when conditioning
-starts with a cold heater.
+starts with a cold heater. `SimConfig(readback_jitter=True)` adds the readback jitter of the real
+unit: ±1 ADC step (4 V) on the voltage and ±1 count (0.1 µA) on the current.
 
 ::: pymxr.sim

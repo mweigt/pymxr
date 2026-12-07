@@ -4,10 +4,11 @@ from typing import Any
 
 import pytest
 
-from pymxr import Microbox
+from pymxr import Microbox, Stability
 from pymxr.sim import SimConfig, SimSerial, SimulatedMicrobox
 
 TODAY = date(2026, 12, 3)
+FAST_STABILITY = Stability(settle_s=0.05)
 
 
 def fast_config(**kw: Any) -> SimConfig:
@@ -25,6 +26,7 @@ def fast_config(**kw: Any) -> SimConfig:
 
 def open_box(sim: SimulatedMicrobox, **kw: Any) -> Microbox:
     kw.setdefault("keepalive", False)
+    kw.setdefault("stability", FAST_STABILITY)
     kw.setdefault("today", lambda: TODAY)
     return Microbox(SimSerial(sim), **kw)
 

@@ -24,7 +24,7 @@ from .errors import (
     XrayTimeoutError,
     rejection_for,
 )
-from .models import ErrorReport, Snapshot, Status
+from .models import ErrorReport, Snapshot, Stability, Status
 from .monitor import KeepAlive
 from .transport import SerialLike, Transport, open_serial
 
@@ -35,8 +35,8 @@ log = logging.getLogger("pymxr")
 CONDITIONING_IDLE_DAYS = 7
 
 #: ``progress(phase, status)`` callback for the blocking helpers. Phases:
-#: ``"date"``, ``"conditioning"``, ``"heater"``, ``"preheat"``, ``"ramping"``,
-#: ``"ready"``.
+#: ``"heater"``, ``"date"``, ``"conditioning"``, ``"preheat"``, ``"ramping"``,
+#: ``"settling"`` (at the setpoint, waiting for it to be stable), ``"ready"``.
 ProgressCallback = Callable[[str, Status], None]
 
 
@@ -95,6 +95,8 @@ class Microbox:
         max_power_w: Highest allowed power in W (client-side limit).
         max_current_ua: Highest allowed tube current (W / kV) in µA.
         timeout: Reply timeout per command in seconds.
+        stability: When the source counts as stable at its setpoint, used by
+            :meth:`xray_on` and the setters. See :class:`~pymxr.Stability`.
         today: Function returning today's date (for tests).
     """
 
@@ -112,6 +114,7 @@ class Microbox:
         max_power_w: float = 15.0,
         max_current_ua: float = 375.0,
         timeout: float = 1.0,
+        stability: Stability | None = None,
         today: Callable[[], date] = date.today,
     ) -> None:
         if not 20.0 <= min_kv <= max_kv <= 100.0:
@@ -122,6 +125,7 @@ class Microbox:
         self.max_kv = max_kv
         self.max_power_w = max_power_w
         self.max_current_ua = max_current_ua
+        self.stability = stability or Stability()
         self._today = today
         self._setpoint: tuple[float | None, float | None] = (None, None)
         self._snapshot: Snapshot | None = None
@@ -391,17 +395,73 @@ class Microbox:
                 f"(limit {self.max_current_ua:.0f} µA)"
             )
 
-    def _update_if_enabled(self) -> None:
-        if self.status().output_enabled:
-            self.query("UPDT")
+    def _apply(
+        self,
+        kv: float,
+        watts: float,
+        wait: bool,
+        timeout: float,
+        poll: float,
+        progress: ProgressCallback | None,
+        stability: Stability | None,
+    ) -> Status | None:
+        """UPDT if HV is on, then optionally wait until stable at (kv, watts)."""
+        if not self.status().output_enabled:
+            return None
+        self.query("UPDT")
+        if not wait:
+            return None
+        deadline = time.monotonic() + timeout
 
-    def set(self, kv: float, watts: float) -> None:
-        """Set anode voltage (kV) and power (W); applied at once if HV is on.
+        def remaining() -> float:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise XrayTimeoutError(f"{kv} kV / {watts} W not stable within {timeout} s")
+            return left
+
+        return self._wait_stable(
+            kv, watts, remaining, poll, self._teller("set", progress), stability
+        )
+
+    def set(
+        self,
+        kv: float,
+        watts: float,
+        *,
+        wait: bool = True,
+        timeout: float = 60.0,
+        poll: float = 0.5,
+        progress: ProgressCallback | None = None,
+        stability: Stability | None = None,
+    ) -> Status | None:
+        """Set anode voltage (kV) and power (W).
+
+        While HV is off, the values are only stored and used by the next
+        :meth:`xray_on`; this returns None at once. While HV is on, they are
+        applied (UPDT), and with ``wait`` (the default) this blocks until the
+        source is stable at the new setpoint (see :class:`~pymxr.Stability`)
+        and returns that status. With the default stability settings that
+        takes about 7-10 s, and up to about 15 s above 80 kV.
 
         The firmware checks the current limit on every setter against the
         *other* stored setpoint (e.g. ``SAV:20000`` is rejected with error 4
         while 15 W is stored), so if SAV is rejected for that reason the
         power is sent first.
+
+        Args:
+            kv: Anode voltage in kV.
+            watts: Tube power in W (0.1 W resolution).
+            wait: Block until stable (only while HV is on).
+            timeout: Seconds to wait for stability.
+            poll: Seconds between two readings (one reading itself takes about 0.25 s).
+            progress: Called with ``("ramping" | "settling" | "ready", status)``.
+            stability: Override the device's :attr:`stability` for this call.
+
+        Raises:
+            SetpointError: Values outside the configured limits.
+            XrayTimeoutError: Not stable within ``timeout``. HV stays on.
+            HardwareFaultError: A fault occurred while waiting.
+            MicroboxError: HV switched off while waiting.
         """
         self._check(kv, watts)
         try:
@@ -412,21 +472,69 @@ class Microbox:
         else:
             self.query("SPWR", round(watts * 10))
         self._setpoint = (kv, watts)
-        self._update_if_enabled()
+        return self._apply(kv, watts, wait, timeout, poll, progress, stability)
 
-    def set_voltage(self, kv: float) -> None:
-        """Set the anode voltage in kV; applied at once if HV is on."""
-        self._check(kv, self._setpoint[1])
+    def _known_setpoint(self) -> tuple[float, float]:
+        kv, watts = self._setpoint
+        if kv is None or watts is None:
+            raise SetpointError("the other setpoint is unknown - use set(kv, watts) once first")
+        return kv, watts
+
+    def set_voltage(
+        self,
+        kv: float,
+        *,
+        wait: bool = True,
+        timeout: float = 60.0,
+        poll: float = 0.5,
+        progress: ProgressCallback | None = None,
+        stability: Stability | None = None,
+    ) -> Status | None:
+        """Set the anode voltage in kV, keeping the power. Same behaviour as :meth:`set`."""
+        _, watts = self._known_setpoint()
+        self._check(kv, watts)
         self.query("SAV", round(kv * 1000))
-        self._setpoint = (kv, self._setpoint[1])
-        self._update_if_enabled()
+        self._setpoint = (kv, watts)
+        return self._apply(kv, watts, wait, timeout, poll, progress, stability)
 
-    def set_power(self, watts: float) -> None:
-        """Set the tube power in W (0.1 W resolution); applied at once if HV is on."""
-        self._check(self._setpoint[0], watts)
+    def set_power(
+        self,
+        watts: float,
+        *,
+        wait: bool = True,
+        timeout: float = 60.0,
+        poll: float = 0.5,
+        progress: ProgressCallback | None = None,
+        stability: Stability | None = None,
+    ) -> Status | None:
+        """Set the tube power in W, keeping the voltage. Same behaviour as :meth:`set`."""
+        kv, _ = self._known_setpoint()
+        self._check(kv, watts)
         self.query("SPWR", round(watts * 10))
-        self._setpoint = (self._setpoint[0], watts)
-        self._update_if_enabled()
+        self._setpoint = (kv, watts)
+        return self._apply(kv, watts, wait, timeout, poll, progress, stability)
+
+    def wait_stable(
+        self,
+        *,
+        timeout: float = 60.0,
+        poll: float = 0.5,
+        progress: ProgressCallback | None = None,
+        stability: Stability | None = None,
+    ) -> Status:
+        """Block until the source is stable at the current setpoint (HV must be on)."""
+        kv, watts = self._known_setpoint()
+        deadline = time.monotonic() + timeout
+
+        def remaining() -> float:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise XrayTimeoutError(f"{kv} kV / {watts} W not stable within {timeout} s")
+            return left
+
+        return self._wait_stable(
+            kv, watts, remaining, poll, self._teller("wait_stable", progress), stability
+        )
 
     def update(self) -> None:
         """Apply new setpoints while HV is on (UPDT). Rejected while HV is off."""
@@ -478,9 +586,10 @@ class Microbox:
         watts: float,
         *,
         timeout: float = 900.0,
-        poll: float = 1.0,
+        poll: float = 0.5,
         progress: ProgressCallback | None = None,
         auto_condition: bool = True,
+        stability: Stability | None = None,
     ) -> Status:
         """Switch X-rays on and block until the setpoint is reached.
 
@@ -494,9 +603,10 @@ class Microbox:
         4. if the unit requires conditioning (error 32) and
            ``auto_condition`` is set, start it; wait for a running one,
         5. set kV/W, send EP:1 (retried while the heater stabilises),
-        6. wait through preheat and ramp-up until the measured voltage is
-           within 2 % and the power within 10 % (~3 s, up to ~11 s above
-           80 kV).
+        6. wait through preheat and ramp-up until the source is stable at
+           the setpoint (see :class:`~pymxr.Stability`; by default 3 matching
+           readings, then 3 s more: about 8 s after EP:1, up to about 15 s
+           above 80 kV).
 
         On any error or timeout, X-rays and heater are switched off before
         the exception propagates.
@@ -512,12 +622,7 @@ class Microbox:
         self._check(kv, watts)
         deadline = time.monotonic() + timeout
 
-        def tell(phase: str, st: Status) -> None:
-            log.info(
-                "xray_on: %s (%.1f kV, %.1f µA)", phase, st.anode_voltage_kv, st.tube_current_ua
-            )
-            if progress is not None:
-                progress(phase, st)
+        tell = self._teller("xray_on", progress)
 
         def remaining() -> float:
             left = deadline - time.monotonic()
@@ -543,7 +648,7 @@ class Microbox:
                 self.wait_conditioning(timeout=remaining(), poll=poll, progress=progress)
                 self.enable_heater(True)
 
-            self.set(kv, watts)
+            self.set(kv, watts, wait=False)
             while True:
                 st = self.status()
                 self._ensure_safe(st)
@@ -556,21 +661,7 @@ class Microbox:
                 tell("heater", st)
                 time.sleep(min(poll, remaining()))
 
-            good = 0
-            while True:
-                st = self.status()
-                self._ensure_safe(st)
-                if not st.output_enabled:
-                    raise MicroboxError(f"HV switched off unexpectedly (codes {sorted(st.codes)})")
-                if self._at_setpoint(st, kv, watts):
-                    good += 1
-                    if good >= 2:
-                        tell("ready", st)
-                        return st
-                else:
-                    good = 0
-                tell("preheat" if st.preheating else "ramping", st)
-                time.sleep(min(poll, remaining()))
+            return self._wait_stable(kv, watts, remaining, poll, tell, stability)
         except BaseException:
             with contextlib.suppress(MicroboxError):
                 self.xray_off()
@@ -611,15 +702,70 @@ class Microbox:
         return self._warm_up(remaining, poll, lambda _ph, _st: None)
 
     @staticmethod
-    def _at_setpoint(st: Status, kv: float, watts: float) -> bool:
+    def _teller(name: str, progress: ProgressCallback | None) -> Callable[[str, Status], None]:
+        def tell(phase: str, st: Status) -> None:
+            log.info(
+                "%s: %s (%.3f kV, %.1f µA)", name, phase, st.anode_voltage_kv, st.tube_current_ua
+            )
+            if progress is not None:
+                progress(phase, st)
+
+        return tell
+
+    @staticmethod
+    def _near_setpoint(st: Status, kv: float, watts: float, stab: Stability) -> bool:
         if st.preheating or st.conditioning_running:
             return False
-        if abs(st.anode_voltage_kv - kv) > max(0.02 * kv, 0.5):
+        if abs(st.anode_voltage_kv - kv) > stab.voltage_tolerance * kv:
             return False
-        if watts <= 0:
-            return True
         measured = st.anode_voltage_kv * st.tube_current_ua / 1000
-        return abs(measured - watts) <= max(0.1 * watts, 0.1)
+        return abs(measured - watts) <= max(stab.power_tolerance * watts, 0.02)
+
+    @staticmethod
+    def _consistent(window: list[Status], stab: Stability) -> bool:
+        av = [s.anode_voltage_kv * 1000 for s in window]
+        tc = [s.tube_current_ua for s in window]
+        return (
+            max(av) - min(av) <= stab.max_voltage_spread_v + 1e-6
+            and max(tc) - min(tc) <= stab.max_current_spread_ua + 1e-6
+        )
+
+    def _wait_stable(
+        self,
+        kv: float,
+        watts: float,
+        remaining: Callable[[], float],
+        poll: float,
+        tell: Callable[[str, Status], None],
+        stability: Stability | None,
+    ) -> Status:
+        """Poll GSTAT until the source is stable at (kv, watts); see :class:`Stability`."""
+        stab = stability or self.stability
+        window: list[Status] = []  # consecutive good readings
+        counted_at: float | None = None  # when the `readings`-th one arrived
+        while True:
+            st = self.status()
+            self._ensure_safe(st)
+            if not st.output_enabled:
+                raise MicroboxError(f"HV switched off unexpectedly (codes {sorted(st.codes)})")
+            now = time.monotonic()
+            if self._near_setpoint(st, kv, watts, stab):
+                window.append(st)
+                if not self._consistent(window, stab):
+                    window, counted_at = [st], None  # start counting again
+            else:
+                window, counted_at = [], None
+            if len(window) >= stab.readings:
+                if counted_at is None:
+                    counted_at = now
+                if now - counted_at >= stab.settle_s:
+                    tell("ready", st)
+                    return st
+            if window:
+                tell("settling", st)
+            else:
+                tell("preheat" if st.preheating else "ramping", st)
+            time.sleep(min(poll, remaining()))
 
     def wait_conditioning(
         self,

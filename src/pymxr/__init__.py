@@ -22,7 +22,7 @@ from .errors import (
     VoltageLimitError,
     XrayTimeoutError,
 )
-from .models import ConditioningProgress, ErrorReport, Snapshot, Status
+from .models import ConditioningProgress, ErrorReport, Snapshot, Stability, Status
 
 __version__ = "0.1.0"
 
@@ -48,6 +48,7 @@ __all__ = [
     "ProtocolError",
     "SetpointError",
     "Snapshot",
+    "Stability",
     "Status",
     "SupplyDisabledError",
     "VoltageLimitError",

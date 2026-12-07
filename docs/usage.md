@@ -29,9 +29,10 @@ Each step can be configured. See [`Microbox`](api.md#pymxr.Microbox).
 status = mb.xray_on(kv=50, watts=10, timeout=900, progress=print)
 ```
 
-`xray_on` blocks until the measured voltage is within 2 % of the setpoint and the power is
-within 10 %. The `progress` callback receives a phase and a `Status`. The phases are
-`heater`, `date`, `conditioning`, `preheat`, `ramping` and `ready`.
+`xray_on` blocks until the source is **stable at the setpoint** (see
+[Stability](#stability) below). The `progress` callback receives a phase and a `Status`.
+The phases are `heater`, `date`, `conditioning`, `preheat`, `ramping`, `settling` and
+`ready`.
 
 Typical timings on a real unit (firmware 7.6.1), from a cold heater:
 
@@ -40,16 +41,76 @@ Typical timings on a real unit (firmware 7.6.1), from a cold heater:
 | Heater stabilisation (error 11; `EP:1` is ignored meanwhile) | 13–18 s |
 | Ramp to the setpoint, up to 80 kV (~25 kV/s) | 2–3 s |
 | Ramp above 80 kV (~2.5 kV/s) | up to 8 s more |
+| Stability check (default: 3 readings, then 3 s) | about 5 s |
 | Discharge after `EP:0` / `EH:0` | about 6 s to fall below 10 kV |
 
 If anything goes wrong, `xray_on` switches X-rays and the heater off and then raises. This
 covers a fault, an open interlock, a timeout and Ctrl-C.
 
-`mb.set(kv, watts)`, `set_voltage()` and `set_power()` change the setpoints. While HV is
-on, they also send `UPDT`, which applies the new values; without it the unit keeps the
-old ones. The firmware checks the 375 µA current limit on *each* setter against the other
-stored value, so going from 100 kV / 15 W to 30 kV / 3 W must send the power first.
-`set()` handles that ordering for you.
+## Changing the setpoint
+
+```python
+status = mb.set(80, 12)  # blocks until stable at 80 kV / 12 W, returns that Status
+mb.set_voltage(60)  # keeps 12 W
+mb.set_power(9)  # keeps 60 kV
+mb.set(40, 5, wait=False)  # applies and returns at once
+```
+
+- **While HV is on:** the setters send `UPDT`, which applies the new values; without it
+  the unit keeps the old ones. By default they then **block until the source is stable**
+  at the new setpoint and return that `Status`. With the default stability settings that
+  takes about 7–10 s, or up to about 15 s above 80 kV (measured in the simulator with
+  the real unit's timings).
+- **While HV is off:** they only store the values for the next `xray_on` and return
+  `None`.
+- **`set_voltage` / `set_power`** need the other value to be known. Call `set(kv, watts)`
+  or `xray_on` once first; the unit cannot report its stored setpoints.
+- **`mb.wait_stable()`** waits for the current setpoint without changing it.
+- **Timeouts and failures:**
+  - On a timeout (default 60 s), the setters raise `XrayTimeoutError` and **leave HV
+    on**.
+  - A fault or HV switching off raises as in `xray_on`.
+
+The firmware checks the 375 µA current limit on *each* setter against the other stored
+value, so going from 100 kV / 15 W to 30 kV / 3 W must send the power first. `set()`
+handles that ordering for you.
+
+## Stability
+
+`xray_on`, the setters and `wait_stable` consider the source stable once:
+
+1. `readings` consecutive status readings (default **3**) are all near the setpoint:
+   - voltage within `voltage_tolerance` (default **0.5 %**),
+   - power within `power_tolerance` (default **1 %**, at least 0.02 W),
+2. those readings agree with each other:
+   - voltage spread within `max_voltage_spread_v` (default **10 V**),
+   - current spread within `max_current_spread_ua` (default **0.2 µA**),
+3. and every reading during the following `settle_s` seconds (default **3 s**) still
+   passes 1 and 2.
+
+Any reading that fails starts the count again. Readings are taken every `poll` seconds
+(default 0.5 s; one reading itself takes about 0.25 s).
+
+```python
+from pymxr import Microbox, Stability
+
+strict = Stability(readings=5, settle_s=10, max_voltage_spread_v=4)
+mb = Microbox("COM3", stability=strict)  # default for every call
+mb.set(80, 12, stability=Stability(settle_s=30))  # or per call
+```
+
+### Why the defaults
+
+The defaults come from the tested unit (firmware 7.6.1).
+
+- **Readback jitter:** at a steady setpoint the voltage moves by about **±1 ADC step**
+  (about 4 V: e.g. 99 963 / 99 967 / 99 971 V) and the current by **±1 count**
+  (0.1 µA). A 10 V / 0.2 µA band allows exactly that jitter and nothing more.
+- **Readback offset:** the voltage reads 0.05–0.3 % low (19.94 kV at 20 kV), hence the
+  0.5 % tolerance. Power is within 0.5 %.
+- **Exact equality:** `max_voltage_spread_v=0, max_current_spread_ua=0` requires
+  identical readings. That works, but only about 1 in 10 windows of three readings were
+  identical on the tested unit, so it mostly waits for the noise to line up.
 
 `mb.xray_off()` sends `EP:0` and then `EH:0`.
 
