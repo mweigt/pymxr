@@ -4,7 +4,7 @@
 
 Runs pymxr itself against a real unit and logs every status reading. The point is to
 confirm that `xray_on` and `set()` really wait until the source is stable, and that the
-default `Stability` band (10 V / 0.2 µA) suits the hardware.
+default `Stability` band (12 V / 0.2 µA) suits the hardware.
 
 > **Warning:** this switches high voltage on (up to 100 kV / 15 W) for about 10 min.
 

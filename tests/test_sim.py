@@ -130,3 +130,22 @@ def test_conditioning_elapsed_restarts_per_step() -> None:
     assert h(dev, "GSTAT").startswith("<STATUS:0,0,1,1,1,1,40000,75,0:13,")
     clock[0] = 16 * 60 + 1
     assert h(dev, "GSTAT").startswith("<STATUS:0,0,0,0,0,")  # heater off at the end
+
+
+def test_ramp_down_is_slow_above_80kv() -> None:
+    # real unit: 100 -> 60 kV took ~7.7 s down to 80 kV, then < 0.7 s to 60 kV
+    clock = [0.0]
+    dev = SimulatedMicrobox(SimConfig(stored_date=TODAY, clock=lambda: clock[0]))
+    for f in ("SDATE:3,12,2026", "SAV:100000", "SPWR:150", "EH:1"):
+        h(dev, f)
+    clock[0] = 15
+    h(dev, "EP:1")
+    clock[0] = 40
+    assert dev.anode_v() == 100_000
+    h(dev, "SPWR:90")
+    h(dev, "SAV:60000")
+    h(dev, "UPDT")
+    clock[0] = 44  # 4 s at 2.5 kV/s
+    assert 89_000 < dev.anode_v() < 91_000
+    clock[0] = 48 + 0.9  # 80 kV after 8 s, then 20 kV at 25 kV/s
+    assert dev.anode_v() == 60_000

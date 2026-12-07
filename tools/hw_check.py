@@ -44,7 +44,7 @@ except ImportError:  # pragma: no cover
     print("pymxr is required: see the docstring at the top of this file")
     sys.exit(2)
 
-CHECK_VERSION = "1.0.0"
+CHECK_VERSION = "1.1.0"
 
 DEFAULT_STEPS = "40/5,20/5,50/10,80/12,100/15,60/9,30/3"
 
@@ -94,7 +94,9 @@ def spread_stats(rows: list[dict[str, Any]], kv: float, watts: float) -> dict[st
     av = [r["av_v"] for r in rows]
     tc = [r["tc_tenth_ua"] for r in rows]
     windows = [(av[i : i + 3], tc[i : i + 3]) for i in range(len(rows) - 2)]
-    in_band = sum(1 for a, c in windows if max(a) - min(a) <= 10 and max(c) - min(c) <= 2)
+    d = Stability()
+    v_band, c_band = d.max_voltage_spread_v, round(d.max_current_spread_ua * 10)
+    in_band = sum(1 for a, c in windows if max(a) - min(a) <= v_band and max(c) - min(c) <= c_band)
     exact = sum(1 for a, c in windows if len(set(a)) == 1 and len(set(c)) == 1)
     power = [a * c / 1e7 for a, c in zip(av, tc, strict=True)]
     return {
@@ -111,7 +113,7 @@ def spread_stats(rows: list[dict[str, Any]], kv: float, watts: float) -> dict[st
         if watts > 0
         else None,
         "windows3": len(windows),
-        "windows3_in_10V_0.2uA": in_band,
+        "windows3_in_band": in_band,
         "windows3_exact": exact,
     }
 
@@ -242,7 +244,7 @@ def print_step(s: dict[str, Any]) -> None:
         f"  ready after {s['wait_s']} s, phases {s['phases']}; hold: "
         f"AV {h.get('av_min')}..{h.get('av_max')} V ({h.get('av_mean_dev_pct')} %), "
         f"TC {h.get('tc_min')}..{h.get('tc_max')} (0.1 µA), "
-        f"3-windows in band {h.get('windows3_in_10V_0.2uA')}/{h.get('windows3')}, "
+        f"3-windows in band {h.get('windows3_in_band')}/{h.get('windows3')}, "
         f"exact {h.get('windows3_exact')}/{h.get('windows3')}"
     )
 

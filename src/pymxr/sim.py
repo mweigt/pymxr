@@ -15,8 +15,9 @@ arguments, an earlier SDATE date starting a conditioning run, EH:0 aborting
 conditioning, only the last of several back-to-back commands being answered,
 EH:2 / EP:2 getting no reply, the current limit being checked per setter, and
 error 11 staying latched until a heater stabilisation completes. The default
-timings are the ones measured on that unit (heater ~15 s, ramp ~25 kV/s up
-to 80 kV and ~2.5 kV/s above, discharge time constant ~1.8 s after EP:0).
+timings are the ones measured on that unit (heater ~15 s, ramp ~25 kV/s below
+80 kV and ~2.5 kV/s above, in both directions, discharge time constant ~1.8 s
+after EP:0).
 """
 
 from __future__ import annotations
@@ -196,8 +197,15 @@ class SimulatedMicrobox:
                 used = min(dt, need)
                 self.av_kv = stop if used == need else self.av_kv + rate * used
                 dt -= used
-        elif self.output:  # loaded: follows a lower setpoint quickly
-            self.av_kv = max(target, self.av_kv - c.ramp_kv_per_s * dt)
+        elif self.output:  # loaded: ramps down at the same two rates
+            while dt > 0 and self.av_kv > target:
+                slow = self.av_kv > c.ramp_switch_kv
+                rate = c.ramp_slow_kv_per_s if slow else c.ramp_kv_per_s
+                stop = max(target, c.ramp_switch_kv) if slow else target
+                need = (self.av_kv - stop) / rate
+                used = min(dt, need)
+                self.av_kv = stop if used == need else self.av_kv - rate * used
+                dt -= used
         else:  # unloaded: bleeds down
             self.av_kv = target + (self.av_kv - target) * math.exp(-dt / c.discharge_tau_s)
 

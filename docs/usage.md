@@ -83,7 +83,7 @@ handles that ordering for you.
    - voltage within `voltage_tolerance` (default **0.5 %**),
    - power within `power_tolerance` (default **1 %**, at least 0.02 W),
 2. those readings agree with each other:
-   - voltage spread within `max_voltage_spread_v` (default **10 V**),
+   - voltage spread within `max_voltage_spread_v` (default **12 V**),
    - current spread within `max_current_spread_ua` (default **0.2 µA**),
 3. and every reading during the following `settle_s` seconds (default **3 s**) still
    passes 1 and 2.
@@ -103,14 +103,29 @@ mb.set(80, 12, stability=Stability(settle_s=30))  # or per call
 
 The defaults come from the tested unit (firmware 7.6.1).
 
-- **Readback jitter:** at a steady setpoint the voltage moves by about **±1 ADC step**
-  (about 4 V: e.g. 99 963 / 99 967 / 99 971 V) and the current by **±1 count**
-  (0.1 µA). A 10 V / 0.2 µA band allows exactly that jitter and nothing more.
-- **Readback offset:** the voltage reads 0.05–0.3 % low (19.94 kV at 20 kV), hence the
-  0.5 % tolerance. Power is within 0.5 %.
+- **Readback jitter:**
+  - At a steady setpoint, the voltage moves over up to **4 adjacent ADC values**. One
+    step is about 3.7 V, so that is up to 12 V, e.g. 99 963–99 975 V at 100 kV.
+  - The current moves over at most **3 counts** (0.2 µA).
+  - During 30 s holds at every setpoint from 20 to 100 kV, neither limit was ever
+    exceeded. A 10 V limit was exceeded in about half of the 6 s windows at 100 kV.
+- **Readback offset:** the voltage reads 0.03–0.3 % low (19.94 kV at 20 kV), hence the
+  0.5 % tolerance. Power reads 0.02–0.35 % low.
 - **Exact equality:** `max_voltage_spread_v=0, max_current_spread_ua=0` requires
-  identical readings. That works, but only about 1 in 10 windows of three readings were
-  identical on the tested unit, so it mostly waits for the noise to line up.
+  identical readings.
+  - Three identical readings in a row occurred in 6–27 % of windows (the hardware check
+    got them after 1.6 s).
+  - They will rarely *stay* identical through a settle time, so combine this with
+    `settle_s=0`.
+
+Measured with the defaults on the tested unit (`tools/hw_check.py`):
+
+| Action | Time |
+|---|---|
+| `xray_on(30, 3)`, cold heater | 22.6 s |
+| `set()` to 40/5, 20/5, 50/10, 80/12, 30/3 | 7.5–8.9 s |
+| `set(100, 15)` from 80 kV | 16.6 s |
+| `set(60, 9)` from 100 kV | 15.2 s (above 80 kV it also ramps *down* at ~2.5 kV/s) |
 
 `mb.xray_off()` sends `EP:0` and then `EH:0`.
 

@@ -220,6 +220,39 @@ and the ramp-down and re-enable now reach their setpoints (3.8 s).
   - GDATE is unchanged (already today) and GXOC is 0.
   - The anode voltage then discharges as after `EP:0`.
 
+## Hardware check 1 (`tools/hw_check.py` v1.0.0, pymxr stability logic)
+
+This was the default sequence, with a 30 s hold after each step. There were no faults
+and no timeouts, and the stability check never restarted.
+
+| Step | Wait | 30 s hold: AV range (V) | TC range (0.1 µA) |
+|---|---|---|---|
+| `xray_on(30, 3)`, cold | 22.6 s | 29924–29935 | 998–1000 |
+| `set(40, 5)` | 7.5 s | 39938–39946 | 1249–1250 |
+| `set(20, 5)` | 8.2 s | 19939–19946 | 2503–2505 |
+| `set(50, 10)` | 8.2 s | 49949–49957 | 2001–2002 |
+| `set(80, 12)` | 8.9 s | 79945–79953 | 1498–1499 |
+| `set(100, 15)` | 16.6 s | 99963–99975 | 1498–1499 |
+| `set(60, 9)` from 100 kV | 15.2 s | 59942–59953 | 1498–1500 |
+| `set(30, 3)` | 8.2 s | 29931–29939 | 999–1000 |
+
+- **Voltage readback:**
+  - One ADC step is about 3.7 V.
+  - Over 30 s the readback spans up to 4 adjacent values (12 V). In 6 s windows at
+    100 kV, the spread exceeded 10 V in 24 of 51 windows. It never exceeded 12 V.
+  - The default `max_voltage_spread_v` is therefore now **12 V** (was 10).
+- **Current readback:** spans at most 3 counts (0.2 µA), so the default stays.
+- **Offsets:** the voltage reads 0.03–0.28 % low and the power 0.02–0.33 % low. Both are
+  within the default tolerances (0.5 % and 1 %).
+- **Ramping down above 80 kV is slow too.**
+  - From 100 kV the voltage fell at about 2.5 kV/s until 80 kV (7.7 s), then reached 60 kV
+    within 0.7 s.
+  - The ramp rates apply in both directions. The simulator assumed a fast ramp down; this
+    is now fixed.
+  - The tube current stays power-regulated during the ramp: 92–112 µA while falling.
+- **Exact equality:** three identical readings in a row were reached after 1.6 s at
+  30 kV. Over the holds, 4–17 of 62 three-reading windows were identical.
+
 ## Still open
 
 - Preheat (error 28) was never seen. The temperatures were 28–36 °C, and the preheat

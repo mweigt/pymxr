@@ -142,20 +142,24 @@ class Stability:
     2. every reading during the following ``settle_s`` seconds still meets
        the same conditions. Any reading that does not starts the count again.
 
-    The defaults come from a real unit (firmware 7.6.1). At a steady setpoint
-    the voltage readback jitters by about ±1 ADC step (about 4 V) and the
-    current by ±1 count (0.1 µA). The voltage reads 0.05-0.3 % below the
-    setpoint, and the power is within 0.5 %. Setting both spreads to 0
-    requires identical readings. That is possible, but on the tested unit
-    only about 1 in 10 windows of three readings were identical, so it mostly
-    waits for the noise to line up.
+    The defaults come from a real unit (firmware 7.6.1, ``tools/hw_check.py``).
+    At a steady setpoint the voltage readback moves over up to 4 adjacent ADC
+    values (one step is about 3.7 V, so the spread is up to 12 V, e.g. 99 963
+    to 99 975 V at 100 kV). The current moves over at most 3 counts (0.2 µA).
+    Neither was ever exceeded during 30 s holds at 30-100 kV. The voltage
+    reads 0.03-0.3 % below the setpoint, and the power 0.02-0.35 % below.
+
+    Setting both spreads to 0 requires identical readings. Three identical
+    readings in a row occurred in 6-27 % of windows, but staying identical
+    through ``settle_s`` is unlikely, so combine a spread of 0 with
+    ``settle_s=0``.
     """
 
     readings: int = 3
     settle_s: float = 3.0
     voltage_tolerance: float = 0.005
     power_tolerance: float = 0.01
-    max_voltage_spread_v: float = 10.0
+    max_voltage_spread_v: float = 12.0
     max_current_spread_ua: float = 0.2
 
     def __post_init__(self) -> None:
