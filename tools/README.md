@@ -1,5 +1,36 @@
 # tools
 
+## `hw_check.py` – library check on real hardware
+
+Runs pymxr itself against a real unit and logs every status reading. The point is to
+confirm that `xray_on` and `set()` really wait until the source is stable, and that the
+default `Stability` band (10 V / 0.2 µA) suits the hardware.
+
+> **Warning:** this switches high voltage on (up to 100 kV / 15 W) for about 10 min.
+
+Needs Python ≥ 3.12 and pymxr from this branch:
+
+```bash
+python -m pip install "git+https://github.com/mweigt/pymxr@claude/focused-gauss-85sq2c"
+```
+
+```bash
+python hw_check.py COM12
+```
+
+Steps:
+
+1. `xray_on(30 kV, 3 W)`.
+2. `set()` to 40/5, 20/5, 50/10, 80/12, 100/15, 60/9 and 30/3 (kV/W).
+3. After each step, 30 s of continuous readings, to see whether the source stays in the
+   band once declared stable.
+4. One wait for three *identical* readings.
+5. `xray_off` and the discharge.
+
+Options: `--steps`, `--hold`, `--settle`, `--readings`, `--yes`, `-q`. It writes
+`hw_check_<timestamp>.jsonl` (please upload) and a `.log`.
+
+
 ## `mxr_probe.py` – hardware probe
 
 A standalone script (Python ≥ 3.10, needs only `pyserial`) that tests the documented

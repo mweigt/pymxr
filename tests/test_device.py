@@ -1,6 +1,7 @@
 import gc
 import threading
 import time
+from dataclasses import replace
 from datetime import date
 
 import pytest
@@ -13,6 +14,7 @@ from pymxr import (
     Microbox,
     SetpointError,
     Snapshot,
+    Stability,
     Status,
     XrayTimeoutError,
 )
@@ -115,24 +117,82 @@ def test_custom_kv_limit(sim: SimulatedMicrobox) -> None:
 
 
 def test_set_sends_updt_only_when_on(box: Microbox, sim: SimulatedMicrobox) -> None:
-    box.set(30, 3)
+    assert box.set(30, 3) is None  # HV off: stored only, nothing to wait for
     assert sent(sim)[-3:-1] == ["SAV:30000", "SPWR:30"]
     assert "UPDT" not in sent(sim)
     box.xray_on(30, 3, poll=0.02)
-    box.set(40, 5)
+    assert box.set(40, 5, wait=False) is None
     assert sent(sim)[-1] == "UPDT"
     assert sim.applied_kv == 40
 
 
 def test_set_orders_setters_for_current_limit(box: Microbox, sim: SimulatedMicrobox) -> None:
     box.xray_on(100, 15, poll=0.02)
-    box.set(30, 3)  # SAV:30000 first would be 500 µA with 15 W stored -> error 4
+    box.set(30, 3, poll=0.02)  # SAV:30000 first would be 500 µA with 15 W stored -> error 4
     cmds = [c for c in sent(sim) if c != "GSTAT"]
     assert cmds[-4:] == ["SAV:30000", "SPWR:30", "SAV:30000", "UPDT"]
     assert sim.applied_kv == 30 and sim.applied_w == 3
-    box.set(100, 15)  # going up: SAV first works
+    box.set(100, 15, wait=False)  # going up: SAV first works
     cmds = [c for c in sent(sim) if c != "GSTAT"]
     assert cmds[-3:] == ["SAV:100000", "SPWR:150", "UPDT"]
+
+
+def test_set_waits_until_stable_by_default() -> None:
+    sim = SimulatedMicrobox(fast_config(ramp_kv_per_s=40.0, readback_jitter=True))
+    stab = Stability(readings=3, settle_s=0.3)
+    with open_box(sim, stability=stab) as mb:
+        mb.xray_on(30, 3, poll=0.02)
+        phases: list[str] = []
+        t = time.monotonic()
+        st = mb.set(60, 9, poll=0.02, progress=lambda ph, _s: phases.append(ph))
+        assert time.monotonic() - t >= 0.3 + 0.75  # ramp 30 -> 60 kV at 40 kV/s + settle
+        assert st is not None and st.anode_voltage_kv == pytest.approx(60, abs=0.01)
+        assert phases[0] == "ramping" and phases[-1] == "ready"
+        assert phases.count("settling") >= 3
+        # a power-only change waits too
+        st = mb.set_power(5, poll=0.02)
+        assert st is not None and st.tube_current_ua == pytest.approx(83.3, abs=0.2)
+        st = mb.set_voltage(40, poll=0.02)
+        assert st is not None and st.anode_voltage_kv == pytest.approx(40, abs=0.01)
+
+
+def test_exact_readings_with_jitter_times_out_but_stays_on() -> None:
+    sim = SimulatedMicrobox(fast_config(readback_jitter=True))
+    with open_box(sim) as mb:
+        mb.xray_on(30, 3, poll=0.02)
+        exact = Stability(max_voltage_spread_v=0, max_current_spread_ua=0, readings=5)
+        with pytest.raises(XrayTimeoutError):
+            mb.set(40, 5, poll=0.01, timeout=0.5, stability=exact)
+        assert mb.status().output_enabled  # a slow settle does not switch HV off
+
+
+def test_glitch_restarts_stability_count(box: Microbox, monkeypatch: pytest.MonkeyPatch) -> None:
+    box.xray_on(30, 3, poll=0.02)
+    good = box.status()
+    glitch = replace(good, anode_voltage_kv=good.anode_voltage_kv + 0.02)  # 20 V jump
+    seq = [good, good, glitch, good, good, good, good]
+    calls = iter(seq)
+    monkeypatch.setattr(box, "status", lambda: next(calls))
+    phases: list[str] = []
+    stab = Stability(readings=3, settle_s=0)
+    box.wait_stable(poll=0, stability=stab, progress=lambda ph, _s: phases.append(ph))
+    # good, good, glitch (restart: window=[glitch]), good -> spread 20 V again
+    # (restart: [good]), good, good -> ready on the 6th reading
+    assert phases == ["settling"] * 5 + ["ready"]
+
+
+def test_wait_stable_needs_known_setpoint(box: Microbox) -> None:
+    with pytest.raises(SetpointError):
+        box.wait_stable()
+    with pytest.raises(SetpointError):
+        box.set_voltage(40)
+
+
+def test_stability_validation() -> None:
+    with pytest.raises(ValueError):
+        Stability(readings=0)
+    with pytest.raises(ValueError):
+        Stability(voltage_tolerance=0)
 
 
 def test_watchdog_range(box: Microbox) -> None:
@@ -319,3 +379,13 @@ def test_without_keepalive_watchdog_trips() -> None:
 def test_open_with_sim_serial_directly() -> None:
     with Microbox(SimSerial(fast_config()), keepalive=False, today=lambda: TODAY) as mb:
         assert isinstance(mb.conditioning_date(), date)
+
+
+def test_jittery_readback_becomes_stable_at_every_setpoint() -> None:
+    # regression: the simulated current used the jittered voltage (3-count spread)
+    sim = SimulatedMicrobox(fast_config(readback_jitter=True))
+    with open_box(sim, stability=Stability(settle_s=0.1)) as mb:
+        mb.xray_on(30, 3, poll=0.01)
+        for kv, w in ((40, 5), (20, 5), (50, 10), (80, 12), (100, 15), (60, 9), (30, 3)):
+            st = mb.set(kv, w, poll=0.01, timeout=5)
+            assert st is not None and st.anode_voltage_kv == pytest.approx(kv, abs=0.01)

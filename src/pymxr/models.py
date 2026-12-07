@@ -127,3 +127,41 @@ class ErrorReport:
     lines: tuple[str, ...]
     header: dict[str, str] = field(default_factory=dict)
     errors: dict[str, dict[str, str] | None] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class Stability:
+    """When the source counts as *stable at its setpoint*.
+
+    Used by :meth:`Microbox.xray_on` and the setters (``wait=True``). A reading
+    is one GSTAT (anode voltage and tube current). The source is stable once
+
+    1. ``readings`` consecutive readings are all near the setpoint
+       (``voltage_tolerance``, ``power_tolerance``) and agree with each other
+       (``max_voltage_spread_v``, ``max_current_spread_ua``), and
+    2. every reading during the following ``settle_s`` seconds still meets
+       the same conditions. Any reading that does not starts the count again.
+
+    The defaults come from a real unit (firmware 7.6.1). At a steady setpoint
+    the voltage readback jitters by about ±1 ADC step (about 4 V) and the
+    current by ±1 count (0.1 µA). The voltage reads 0.05-0.3 % below the
+    setpoint, and the power is within 0.5 %. Setting both spreads to 0
+    requires identical readings. That is possible, but on the tested unit
+    only about 1 in 10 windows of three readings were identical, so it mostly
+    waits for the noise to line up.
+    """
+
+    readings: int = 3
+    settle_s: float = 3.0
+    voltage_tolerance: float = 0.005
+    power_tolerance: float = 0.01
+    max_voltage_spread_v: float = 10.0
+    max_current_spread_ua: float = 0.2
+
+    def __post_init__(self) -> None:
+        if self.readings < 1 or self.settle_s < 0:
+            raise ValueError("readings must be >= 1 and settle_s >= 0")
+        if min(self.voltage_tolerance, self.power_tolerance) <= 0:
+            raise ValueError("tolerances must be > 0")
+        if min(self.max_voltage_spread_v, self.max_current_spread_ua) < 0:
+            raise ValueError("spreads must be >= 0")

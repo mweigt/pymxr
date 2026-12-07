@@ -108,6 +108,9 @@ class SimConfig:
     ramp_slow_kv_per_s: float = 2.5
     ramp_switch_kv: float = 80.0
     discharge_tau_s: float = 1.8
+    #: Add the readback jitter seen on real hardware (±1 ADC step of about
+    #: 4 V on the anode voltage, ±1 count of 0.1 µA on the tube current).
+    readback_jitter: bool = False
     #: Latch a G3 fault (27) when conditioning starts with a cold heater
     #: (seen once on real hardware; off by default).
     cold_conditioning_fault: bool = False
@@ -142,6 +145,7 @@ class SimulatedMicrobox:
         self.av_kv = 0.035  # simulated anode voltage
         self.t_av = c.clock()
         self.cold_conditioning = False
+        self._jitter_i = 0
         self.profile = 1
         self.cond_profile: int | None = None
         self.cond_start = 0.0
@@ -258,22 +262,32 @@ class SimulatedMicrobox:
             c.add(29)
         return ",".join(str(x) for x in sorted(c)) or "0"
 
+    _JITTER = (0, 1, 0, -1, 1, 0, -1, 0)
+
+    def _jitter(self) -> int:
+        if not self.cfg.readback_jitter:
+            return 0
+        self._jitter_i += 1
+        return self._JITTER[self._jitter_i % len(self._JITTER)]
+
     def anode_v(self) -> int:
         self._advance_av()
-        return int(self.av_kv * 1000)
+        return int(self.av_kv * 1000) + 4 * self._jitter()
 
     def tube_current_tenth_ua(self) -> int:
         step = self._cond_step()
         if step is not None:
             return int(step[2] / step[1] * 1000 * 10)
-        av = self.anode_v() / 1000
+        self._advance_av()
+        av = self.av_kv  # true voltage: the readback jitter is independent
         if self.output and 15 <= av < 0.98 * self.applied_kv:  # ramping: current follows
             ua = self.applied_w / self.applied_kv * 1000 * av / self.applied_kv
             return int(min(ua, self.cfg.max_current_ua) * 10)
         if not self.output or av < 15 or self._preheating():
             return 34
-        ua = min(self.applied_w / av * 1000, self.cfg.max_current_ua)
-        return int(ua * 10)
+        # power-regulated at the setpoint: I = P / V(set)
+        ua = min(self.applied_w / self.applied_kv * 1000, self.cfg.max_current_ua)
+        return round(ua * 10) + self._jitter()
 
     # --- external controls (for tests) ---------------------------------- #
 
